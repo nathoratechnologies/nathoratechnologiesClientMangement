@@ -10,8 +10,9 @@ export default async function BugsPage({ searchParams }: { searchParams: Promise
   const user = await requireUser();
   const { status, q } = await searchParams;
   const scope = user.role === "ADMIN" ? {} : user.role === "STAFF" ? { assignedToId: user.id } : { clientId: user.id };
-  const [all, entries] = await Promise.all([listBugs(scope), listEntries(user.role === "USER" ? { clientId: user.id } : user.role === "STAFF" ? { userId: user.id } : {})]);
+  const [work, entries] = await Promise.all([listBugs(scope), listEntries(user.role === "USER" ? { clientId: user.id } : user.role === "STAFF" ? { userId: user.id } : {})]);
   const needle = (q ?? "").toLowerCase();
+  const all = work.filter((b) => b.kind === "BUG"); // tasks live under /dashboard/tasks
 
   const items = all
     .filter((b) => (status === "OPEN" ? OPEN_BUG_STATUSES.includes(b.status) : !status || b.status === status))

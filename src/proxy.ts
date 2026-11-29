@@ -1,8 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySession } from "@/lib/session";
 
-const ADMIN_ONLY = ["/dashboard/users", "/dashboard/whatsapp", "/dashboard/clients"];
-const TEAM_ONLY = ["/dashboard/time"];
+const ADMIN_ONLY = ["/dashboard/users", "/dashboard/whatsapp", "/dashboard/clients", "/dashboard/staff"];
+const TEAM_ONLY = ["/dashboard/time", "/dashboard/tasks"];
 const USER_ONLY = ["/dashboard/enquiries/new"];
 
 // Fast redirects before any page renders. Pages, actions and API routes

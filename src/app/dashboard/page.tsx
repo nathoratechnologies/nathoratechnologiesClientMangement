@@ -34,7 +34,9 @@ export default async function Overview() {
     role === "ADMIN" ? listUsers() : Promise.resolve([]),
   ]);
   const now = await requestTime();
-  const openBugs = bugs.filter((b) => OPEN_BUG_STATUSES.includes(b.status));
+  // Clients never see tasks; the admin overview counts bugs only (tasks have their own page).
+  const openWork = bugs.filter((b) => OPEN_BUG_STATUSES.includes(b.status));
+  const openBugs = role === "STAFF" ? openWork : openWork.filter((b) => b.kind === "BUG");
   const openByProject = Object.fromEntries(projects.map((p) => [p.id, openBugs.filter((b) => b.projectId === p.id).length]));
   const newEnquiries = enquiries.filter((e) => e.status === "NEW").length;
   const recentEnquiries = [...enquiries].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).slice(0, 5);
@@ -42,6 +44,7 @@ export default async function Overview() {
   const first = user.name.split(" ")[0];
 
   if (role === "USER") {
+    const bugReports = bugs.filter((b) => b.kind === "BUG");
     const payments = await listPayments({ clientId: user.id });
     return (
       <>
@@ -60,9 +63,9 @@ export default async function Overview() {
             <PaymentList items={payments.slice(0, 3)} showProject={projects.length > 1} />
           </Section>
         )}
-        {bugs.length > 0 && (
+        {bugReports.length > 0 && (
           <Section title="My bug reports" href="/dashboard/bugs">
-            <BugList items={bugs.slice(0, 5)} />
+            <BugList items={bugReports.slice(0, 5)} />
           </Section>
         )}
         <Section title="Enquiries" href="/dashboard/enquiries">
@@ -81,16 +84,16 @@ export default async function Overview() {
     const todayMs = entries.reduce((s, e) => s + Math.max(0, (e.endedAt?.getTime() ?? now) - Math.max(day, e.startedAt.getTime())), 0);
     return (
       <>
-        <PageTitle title={`Hello, ${first}`} sub="Bugs assigned to you and your hours" />
+        <PageTitle title={`Hello, ${first}`} sub="Tasks and bugs assigned to you, and your hours" />
         <div className="mb-10 grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <Stat icon={Bug} label="Open bugs for you" value={openBugs.length} />
+          <Stat icon={Bug} label="Open tasks & bugs" value={openBugs.length} sub={`${openBugs.filter((b) => b.kind === "TASK").length} tasks`} />
           <Stat icon={Timer} label="Worked today" value={fmtDuration(todayMs)} />
           <Stat icon={Clock} label="All time" value={fmtDuration(totalMs(entries, now))} />
           <Stat icon={Inbox} label="Enquiries assigned" value={enquiries.length} />
         </div>
         {mineRunning && <RunningBanner e={mineRunning} />}
-        <Section title="My open bugs" href="/dashboard/bugs">
-          <BugList items={openBugs} />
+        <Section title="My open tasks & bugs" href="/dashboard/tasks">
+          <BugList items={openBugs} empty="Nothing open. 🎉" />
         </Section>
         <Section title="Enquiries" href="/dashboard/enquiries">
           <EnquiryList items={recentEnquiries} showContact />

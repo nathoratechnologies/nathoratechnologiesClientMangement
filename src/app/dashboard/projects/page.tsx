@@ -7,12 +7,13 @@ import { ProjectList } from "@/components/dash/portal-ui";
 
 export default async function ProjectsPage() {
   const user = await requireUser();
-  const bugs = await listBugs(user.role === "ADMIN" ? {} : user.role === "STAFF" ? { assignedToId: user.id } : { clientId: user.id });
+  const work = await listBugs(user.role === "ADMIN" ? {} : user.role === "STAFF" ? { assignedToId: user.id } : { clientId: user.id });
   let projects = await listProjects(user.role === "USER" ? { clientId: user.id } : {});
   if (user.role === "STAFF") {
-    const mine = new Set(bugs.map((b) => b.projectId));
-    projects = projects.filter((p) => mine.has(p.id));
+    const mine = new Set(work.map((b) => b.projectId));
+    projects = projects.filter((p) => mine.has(p.id) || p.team[user.id]);
   }
+  const bugs = work.filter((b) => b.kind === "BUG");
   const open = bugs.filter((b) => OPEN_BUG_STATUSES.includes(b.status));
   const openByProject = Object.fromEntries(projects.map((p) => [p.id, open.filter((b) => b.projectId === p.id).length]));
 
@@ -24,7 +25,7 @@ export default async function ProjectsPage() {
           user.role === "USER"
             ? "Status, updates, bugs and hours for each of your projects"
             : user.role === "STAFF"
-              ? "Projects where you have bugs assigned"
+              ? "Projects you are on, or have tasks / bugs on"
               : "All client projects"
         }
         action={user.role === "ADMIN" ? <Link href="/dashboard/clients" className="btn-gold">New project for a client</Link> : undefined}

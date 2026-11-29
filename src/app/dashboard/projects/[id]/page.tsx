@@ -1,10 +1,26 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ExternalLink, Trash2, Sparkles, Wrench, Rocket, StickyNote, TrendingUp } from "lucide-react";
+import { ArrowLeft, Check, ExternalLink, Trash2, Sparkles, Wrench, Rocket, StickyNote, TrendingUp, X } from "lucide-react";
 import { listUsers } from "@/lib/db";
-import { getProject, groupHours, listBugs, listEntries, listFiles, listPayments, listRunning, listUpdates, totalMs, requestTime } from "@/lib/portal";
+import { getProject, groupHours, listBillDays, listBugs, listEntries, listFiles, listPayments, listRunning, listUpdates, totalMs, requestTime } from "@/lib/portal";
 import { requireUser, ownsProject } from "@/lib/auth";
-import { addManualTime, addPayment, deleteProject, sendDayBill, updateRate, deleteUpdate, postUpdate, reportBug, updateProject } from "@/lib/portal-actions";
+import {
+  addManualTime,
+  addPayment,
+  addToTeam,
+  createTask,
+  deleteProject,
+  removeFromTeam,
+  sendDayBill,
+  sendRangeBill,
+  setDayPaid,
+  setRangePaid,
+  updateRate,
+  deleteUpdate,
+  postUpdate,
+  reportBug,
+  updateProject,
+} from "@/lib/portal-actions";
 import {
   OPEN_BUG_STATUSES,
   PROJECT_PIPELINE,
@@ -16,51 +32,66 @@ import {
 } from "@/lib/portal-config";
 import { timeAgo } from "@/components/dash/ui";
 import { BugList, Pipeline, ProjectStatusBadge, Stat, Tabs, WorkStatus, WorkingNow } from "@/components/dash/portal-ui";
-import { ManualTimeForm, PaymentForm, PostUpdateForm, ProjectForm, RateForm, ReportBugForm } from "@/components/dash/PortalForms";
+import { ManualTimeForm, PaymentForm, PickForm, PostUpdateForm, ProjectForm, RateForm, ReportBugForm, TaskForm } from "@/components/dash/PortalForms";
+import { WorkRow } from "@/components/dash/work-ui";
 import { DocList, PaymentList } from "@/components/dash/money-ui";
 import { TimerControl } from "@/components/dash/TimerControl";
 import { TimeTable } from "@/components/dash/TimeTable";
 import { ConfirmButton, LiveTotal, PrintButton } from "@/components/dash/Live";
 import { FileUploader } from "@/components/dash/FileUploader";
 import { BillPanel } from "@/components/dash/BillPanel";
-import { buildDayBill, todayIST } from "@/lib/bill";
+import { buildDayBill, buildRangeBill, inRange, isDay, ledgerOf, ledgerTotals, monthStartIST, shortDay, todayIST } from "@/lib/bill";
 import { whatsAppConfigured } from "@/lib/whatsapp";
 
 const KIND_ICON: Record<string, typeof Sparkles> = { FEATURE: Sparkles, FIX: Wrench, IMPROVEMENT: TrendingUp, DEPLOYMENT: Rocket, NOTE: StickyNote };
 const monthKey = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7);
 const monthLabel = (k: string) => new Date(`${k}-15T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
-export default async function ProjectDetail({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string; month?: string; day?: string }> }) {
-  const [{ id }, { tab: tabParam, month, day }] = await Promise.all([params, searchParams]);
+export default async function ProjectDetail({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ tab?: string; month?: string; day?: string; from?: string; to?: string; amount?: string }>;
+}) {
+  const [{ id }, { tab: tabParam, month, day, from: fromParam, to: toParam, amount: amountParam }] = await Promise.all([params, searchParams]);
   const user = await requireUser();
   const project = await getProject(id);
   if (!project) notFound();
 
-  const [bugs, entries, updates, docs, payments] = await Promise.all([
+  const [work, entries, updates, docs, payments, dayStatus] = await Promise.all([
     listBugs({ projectId: id }),
     listEntries({ projectId: id }),
     listUpdates(id),
     listFiles(id),
     listPayments({ projectId: id }),
+    listBillDays(id),
   ]);
-  const myBugs = bugs.filter((b) => b.assignedToId === user.id);
+  // Bugs come from the client; tasks are the team's own work items (hidden from the client).
+  const bugs = work.filter((b) => b.kind === "BUG");
+  const tasks = work.filter((b) => b.kind === "TASK");
+  const myBugs = work.filter((b) => b.assignedToId === user.id);
   const isAdmin = user.role === "ADMIN";
   const isStaff = user.role === "STAFF";
-  if (!ownsProject(user, project) && !(isStaff && myBugs.length)) notFound();
+  if (!ownsProject(user, project) && !(isStaff && (myBugs.length || project.team[user.id]))) notFound();
 
-  const [running, team] = await Promise.all([
+  const [running, team, allRunning] = await Promise.all([
     isAdmin || isStaff ? listRunning(user.id).then((r) => r[0] ?? null) : Promise.resolve(null),
     isAdmin ? listUsers().then((u) => u.filter((x) => x.active && x.role !== "USER")) : Promise.resolve([]),
+    isAdmin ? listRunning() : Promise.resolve([]),
   ]);
 
   const now = await requestTime();
   const showMoney = !isStaff; // staff see hours only
   const openBugs = bugs.filter((b) => OPEN_BUG_STATUSES.includes(b.status));
+  const openTasks = tasks.filter((b) => OPEN_BUG_STATUSES.includes(b.status));
   const bugHours = Object.fromEntries(groupHours(entries.filter((e) => e.bugId), (e) => [e.bugId!, e.bugTitle ?? ""], now).map((r) => [r.key, r.ms]));
+  const runningOf = (userId: string | null) => (userId ? (allRunning.find((r) => r.userId === userId) ?? (running?.userId === userId ? running : null)) : null);
 
   const tabs = [
     { key: "overview", label: "Overview" },
     { key: "updates", label: `Updates (${updates.length})` },
+    ...(isAdmin || isStaff ? [{ key: "tasks", label: `Tasks (${(isStaff ? myBugs.filter((b) => b.kind === "TASK") : openTasks).length})` }] : []),
     { key: "bugs", label: `Bugs (${openBugs.length} open)` },
     { key: "docs", label: `Documents (${docs.length})` },
     { key: "billing", label: showMoney ? "Hours & billing" : "Hours" },
@@ -79,6 +110,23 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
   const allMs = totalMs(entries, now);
   const billDay = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : todayIST();
   const bill = isAdmin && tab === "billing" ? await buildDayBill(project, billDay) : null;
+
+  // Day-wise ledger: hours and amount per day with paid / not-paid, filtered From–To.
+  const ledger = ledgerOf(project, entries, dayStatus, now);
+  const rangeFrom = isDay(fromParam) ? fromParam : monthStartIST();
+  const rangeTo = isDay(toParam) ? toParam : todayIST();
+  const [from, to] = rangeFrom <= rangeTo ? [rangeFrom, rangeTo] : [rangeTo, rangeFrom];
+  const rangeDays = ledger.filter((d) => inRange(d.day, from, to));
+  const rangeTotals = ledgerTotals(rangeDays);
+  const rangeBill = isAdmin && tab === "billing" ? await buildRangeBill(project, from, to) : null;
+  const allUnpaid = ledger.filter((d) => !d.paid);
+  const billingHref = (q: Record<string, string>) => `/dashboard/projects/${id}?${new URLSearchParams({ tab: "billing", from, to, ...q })}`;
+  const lastMonth = (() => {
+    const d = new Date(`${monthStartIST()}T12:00:00+05:30`);
+    d.setUTCDate(0); // last day of previous month
+    const end = d.toISOString().slice(0, 10);
+    return { from: `${end.slice(0, 7)}-01`, to: end };
+  })();
 
   // Payments: what has been paid against the work done so far (hours × rate).
   const paid = payments.filter((p) => p.currency === project.currency).reduce((s, p) => s + p.amount, 0);
@@ -157,14 +205,14 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
                 <ManualTimeForm
                   action={addManualTime.bind(null, id)}
                   people={isAdmin ? team.map((t) => ({ id: t.id, name: t.name })) : undefined}
-                  bugs={(isStaff ? myBugs : bugs).map((b) => ({ id: b.id, title: b.title }))}
+                  bugs={(isStaff ? myBugs : work).filter((b) => b.status !== "CLOSED").map((b) => ({ id: b.id, title: b.title, kind: b.kind }))}
                   meId={user.id}
                 />
               </details>
             )}
             {(isStaff ? myBugs : openBugs).length > 0 && (
               <div className="card p-5">
-                <h2 className="font-display mb-3 font-semibold">{isStaff ? "Your bugs here" : "Open bugs"}</h2>
+                <h2 className="font-display mb-3 font-semibold">{isStaff ? "Your tasks & bugs here" : "Open bugs"}</h2>
                 <ul className="space-y-2 text-sm">
                   {(isStaff ? myBugs : openBugs).slice(0, 6).map((b) => (
                     <li key={b.id}>
@@ -202,9 +250,42 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
         </div>
       )}
 
+      {tab === "tasks" && (isAdmin || isStaff) && (
+        <div className={`grid gap-6 ${isAdmin ? "lg:grid-cols-[1fr_380px]" : ""}`}>
+          <div className="space-y-6">
+            {(isStaff ? myBugs.filter((b) => b.kind === "TASK") : tasks).length ? (
+              <ul className="card divide-y divide-white/5 overflow-hidden">
+                {(isStaff ? myBugs.filter((b) => b.kind === "TASK") : tasks).map((t) => (
+                  <WorkRow
+                    key={t.id}
+                    item={t}
+                    running={isAdmin ? runningOf(t.assignedToId) : running}
+                    hoursMs={bugHours[t.id]}
+                    admin={isAdmin}
+                    forUserId={isAdmin ? (t.assignedToId ?? undefined) : undefined}
+                    showProject={false}
+                    showAssignee
+                  />
+                ))}
+              </ul>
+            ) : (
+              <div className="card p-8 text-center text-sm text-mist">No tasks on this project yet.</div>
+            )}
+            {isAdmin && <p className="text-xs text-mist">Tasks are only visible to your team, not to {project.clientName}. Their hours still count in billing.</p>}
+          </div>
+          {isAdmin && (
+            <div className="card h-fit p-6">
+              <h2 className="font-display mb-1 font-semibold">New task</h2>
+              <p className="mb-5 text-sm text-mist">Assign it to a staff member; they get a timer for it.</p>
+              <TaskForm action={createTask.bind(null, id)} staff={team.map((t) => ({ id: t.id, name: t.name }))} />
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === "bugs" && (
         <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
-          <BugList items={isStaff ? myBugs : bugs} showProject={false} hours={bugHours} />
+          <BugList items={isStaff ? myBugs.filter((b) => b.kind === "BUG") : bugs} showProject={false} hours={bugHours} />
           {(user.role === "USER" || isAdmin) && (
             <div className="card h-fit p-6">
               <h2 className="font-display mb-1 font-semibold">Report a bug</h2>
@@ -260,7 +341,11 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
               <div className="card h-fit p-6">
                 <h2 className="font-display mb-1 font-semibold">Record a payment</h2>
                 <p className="mb-5 text-sm text-mist">Money received from {project.clientName}. They see it here right away.</p>
-                <PaymentForm action={addPayment.bind(null, id)} today={todayIST()} />
+                <PaymentForm
+                  action={addPayment.bind(null, id)}
+                  today={todayIST()}
+                  defaults={{ amount: amountParam, from: isDay(fromParam) ? fromParam : undefined, to: isDay(toParam) ? toParam : undefined }}
+                />
               </div>
               <div className="card h-fit p-6">
                 <h2 className="font-display mb-1 font-semibold">Upload a quotation</h2>
@@ -283,14 +368,16 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
             <section id="bill" className="card scroll-mt-24 border-gold-500/30 p-6 print:hidden">
               <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-lg font-semibold">WhatsApp bill</h2>
+                  <h2 className="font-display text-lg font-semibold">WhatsApp bill · {shortDay(billDay)} {bill.paid ? "· Paid ✓" : ""}</h2>
                   <p className="text-sm text-mist">
                     {fmtDuration(bill.dayMs)}
                     {project.hourlyRate > 0 ? ` × ${fmtMoney(project.hourlyRate, project.currency)}/h = ${fmtMoney(bill.dayAmount, project.currency)}` : ""} · to {bill.clientName}
                   </p>
                 </div>
-                <form className="flex items-center gap-2" action={`/dashboard/projects/${id}`}>
+                <form className="flex items-center gap-2" action={`/dashboard/projects/${id}#bill`}>
                   <input type="hidden" name="tab" value="billing" />
+                  <input type="hidden" name="from" value={from} />
+                  <input type="hidden" name="to" value={to} />
                   <label htmlFor="bill-day" className="text-sm text-mist">Day</label>
                   <input id="bill-day" name="day" type="date" defaultValue={billDay} max={todayIST()} className="input !w-auto !py-2" />
                   <button className="btn-ghost !min-h-10 !px-4 !py-2 text-sm">Show</button>
@@ -310,6 +397,146 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
               <BillPanel text={bill.text} waUrl={bill.waUrl} send={whatsAppConfigured() && bill.phone ? sendDayBill.bind(null, id, billDay) : undefined} />
             </section>
           )}
+          {showMoney && (
+            <section id="days" className="card scroll-mt-24 overflow-hidden">
+              <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/10 p-5">
+                <div>
+                  <h2 className="font-display text-lg font-semibold">Day-wise bills</h2>
+                  <p className="text-sm text-mist">
+                    {shortDay(from)} – {shortDay(to)} · {rangeDays.length} work day{rangeDays.length === 1 ? "" : "s"}
+                    {allUnpaid.length > 0 && project.hourlyRate > 0 ? ` · all unpaid: ${fmtMoney(ledgerTotals(allUnpaid).amount, project.currency)}` : ""}
+                  </p>
+                </div>
+                <form className="flex flex-wrap items-end gap-2 print:hidden" action={`/dashboard/projects/${id}#days`}>
+                  <input type="hidden" name="tab" value="billing" />
+                  <div>
+                    <label htmlFor="r-from" className="text-xs text-mist">From</label>
+                    <input id="r-from" name="from" type="date" defaultValue={from} max={todayIST()} className="input !w-auto !py-2" />
+                  </div>
+                  <div>
+                    <label htmlFor="r-to" className="text-xs text-mist">To</label>
+                    <input id="r-to" name="to" type="date" defaultValue={to} max={todayIST()} className="input !w-auto !py-2" />
+                  </div>
+                  <button className="btn-ghost !min-h-10 !px-4 !py-2 text-sm">Show</button>
+                </form>
+              </div>
+              <div className="flex flex-wrap gap-2 px-5 pt-4 print:hidden">
+                <Link scroll={false} href={`/dashboard/projects/${id}?tab=billing#days`} className="rounded-full border border-white/12 px-3 py-1.5 text-xs text-mist hover:border-white/30">This month</Link>
+                <Link scroll={false} href={`/dashboard/projects/${id}?tab=billing&from=${lastMonth.from}&to=${lastMonth.to}#days`} className="rounded-full border border-white/12 px-3 py-1.5 text-xs text-mist hover:border-white/30">Last month</Link>
+                {ledger.length > 0 && (
+                  <Link scroll={false} href={`/dashboard/projects/${id}?tab=billing&from=${ledger[ledger.length - 1].day}&to=${todayIST()}#days`} className="rounded-full border border-white/12 px-3 py-1.5 text-xs text-mist hover:border-white/30">All time</Link>
+                )}
+                {allUnpaid.length > 0 && (
+                  <Link scroll={false} href={`/dashboard/projects/${id}?tab=billing&from=${allUnpaid[allUnpaid.length - 1].day}&to=${allUnpaid[0].day}#days`} className="rounded-full border border-gold-500/40 px-3 py-1.5 text-xs text-gold-300 hover:border-gold-500">
+                    From first unpaid day
+                  </Link>
+                )}
+              </div>
+              {rangeDays.length ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-left text-sm">
+                    <thead className="border-b border-white/10 text-xs tracking-wide text-mist uppercase">
+                      <tr>
+                        <th className="px-5 py-3 font-medium">Date</th>
+                        <th className="px-4 py-3 text-right font-medium">Hours</th>
+                        <th className="px-4 py-3 text-right font-medium">Amount</th>
+                        <th className="px-4 py-3 font-medium">Status</th>
+                        {isAdmin && <th className="px-4 py-3 print:hidden"><span className="sr-only">Actions</span></th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5 tabular-nums">
+                      {rangeDays.map((d) => (
+                        <tr key={d.day} className={d.day === billDay && bill ? "bg-gold-500/[0.05]" : ""}>
+                          <td className="px-5 py-3 whitespace-nowrap">
+                            {shortDay(d.day)}
+                            <span className="block text-xs text-mist">{d.sessions} session{d.sessions === 1 ? "" : "s"}{d.sentAt ? " · sent" : ""}</span>
+                          </td>
+                          <td className="px-4 py-3 text-right">{fmtDuration(d.ms)}</td>
+                          <td className="px-4 py-3 text-right">{project.hourlyRate ? fmtMoney(d.amount, project.currency) : "—"}</td>
+                          <td className="px-4 py-3">
+                            {d.paid ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                                <Check size={12} aria-hidden="true" /> Paid
+                              </span>
+                            ) : (
+                              <span className="inline-flex rounded-full border border-gold-500/30 bg-gold-500/15 px-2.5 py-0.5 text-xs font-semibold text-gold-300">Not paid</span>
+                            )}
+                            {d.paymentId && (
+                              <Link href={`/dashboard/payments/${d.paymentId}`} className="ml-2 text-xs text-mist hover:text-gold-300 hover:underline">invoice</Link>
+                            )}
+                          </td>
+                          {isAdmin && (
+                            <td className="px-4 py-3 print:hidden">
+                              <div className="flex justify-end gap-2">
+                                <Link scroll={false} href={`${billingHref({ day: d.day })}#bill`} className="btn-ghost !min-h-9 !px-3 !py-1.5 text-xs">Bill</Link>
+                                <form action={setDayPaid.bind(null, id, d.day, !d.paid)}>
+                                  <button className={`min-h-9 rounded-full border px-3 text-xs whitespace-nowrap ${d.paid ? "border-white/15 text-mist hover:bg-white/5" : "border-emerald-400/30 text-emerald-200 hover:bg-emerald-500/10"}`}>
+                                    {d.paid ? "Mark not paid" : "Mark paid"}
+                                  </button>
+                                </form>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="border-t border-white/10 text-sm font-semibold tabular-nums">
+                      <tr>
+                        <td className="px-5 py-3">Total</td>
+                        <td className="px-4 py-3 text-right">{fmtDuration(rangeTotals.ms)}</td>
+                        <td className="px-4 py-3 text-right">{project.hourlyRate ? fmtMoney(rangeTotals.amount, project.currency) : "—"}</td>
+                        <td className="px-4 py-3 text-xs font-normal text-mist" colSpan={isAdmin ? 2 : 1}>
+                          {project.hourlyRate > 0 && (
+                            <>
+                              Paid <span className="text-emerald-300">{fmtMoney(rangeTotals.paidAmount, project.currency)}</span> · Due{" "}
+                              <span className="text-gold-300">{fmtMoney(rangeTotals.unpaidAmount, project.currency)}</span>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              ) : (
+                <p className="p-8 text-center text-sm text-mist">No finished work between these dates.</p>
+              )}
+              {isAdmin && rangeDays.length > 0 && (
+                <div className="flex flex-wrap gap-2 border-t border-white/10 p-5 print:hidden">
+                  {rangeTotals.unpaidDays > 0 && (
+                    <Link href={`/dashboard/projects/${id}?${new URLSearchParams({ tab: "payments", from, to, amount: String(rangeTotals.unpaidAmount || "") })}`} className="btn-gold !min-h-10 !px-4 !py-2 text-sm">
+                      Record payment for these days
+                    </Link>
+                  )}
+                  {rangeTotals.unpaidDays > 0 && (
+                    <form action={setRangePaid.bind(null, id, from, to, true)}>
+                      <ConfirmButton message={`Mark all ${rangeTotals.unpaidDays} unpaid day(s) from ${from} to ${to} as paid (without recording a payment)?`} className="btn-ghost !min-h-10 !px-4 !py-2 text-sm">
+                        Mark all paid
+                      </ConfirmButton>
+                    </form>
+                  )}
+                  {rangeTotals.paidDays > 0 && (
+                    <form action={setRangePaid.bind(null, id, from, to, false)}>
+                      <ConfirmButton message={`Mark all days from ${from} to ${to} as NOT paid?`} className="btn-ghost !min-h-10 !px-4 !py-2 text-sm">
+                        Mark all not paid
+                      </ConfirmButton>
+                    </form>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {rangeBill && rangeDays.length > 0 && (
+            <section className="card border-gold-500/30 p-6 print:hidden">
+              <h2 className="font-display text-lg font-semibold">WhatsApp statement · {shortDay(from)} – {shortDay(to)}</h2>
+              <p className="mb-4 text-sm text-mist">
+                {fmtDuration(rangeTotals.ms)}
+                {project.hourlyRate > 0 ? ` · ${fmtMoney(rangeTotals.amount, project.currency)} · due ${fmtMoney(rangeTotals.unpaidAmount, project.currency)}` : ""} · to {rangeBill.clientName}
+              </p>
+              <BillPanel text={rangeBill.text} waUrl={rangeBill.waUrl} send={whatsAppConfigured() && rangeBill.phone ? sendRangeBill.bind(null, id, from, to) : undefined} />
+            </section>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <nav className="flex gap-2 overflow-x-auto pb-1 print:hidden" aria-label="Billing period">
               {["", ...months].map((m) => (
@@ -381,7 +608,7 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
             </div>
           )}
 
-          <TimeTable entries={billed} now={now} money={showMoney ? { rate: project.hourlyRate, currency: project.currency } : undefined} canDelete={isAdmin} />
+          <TimeTable entries={billed} now={now} money={showMoney ? { rate: project.hourlyRate, currency: project.currency } : undefined} canDelete={isAdmin} plainTasks={user.role === "USER"} />
           {period === "" && allMs > 0 && showMoney && (
             <p className="text-xs text-mist">Amounts use the current project rate. Change it in Settings and every total updates.</p>
           )}
@@ -395,6 +622,33 @@ export default async function ProjectDetail({ params, searchParams }: { params: 
             <ProjectForm action={updateProject.bind(null, id)} defaults={project} submit="Save project" />
           </div>
           <div className="space-y-6">
+            <div className="card p-6">
+              <h2 className="font-display mb-1 font-semibold">Team</h2>
+              <p className="mb-4 text-sm text-mist">Staff on the team can open this project and log time on it.</p>
+              {Object.keys(project.team).length ? (
+                <ul className="mb-4 divide-y divide-white/5 rounded-xl border border-white/10">
+                  {Object.entries(project.team).map(([uid, name]) => (
+                    <li key={uid} className="flex items-center gap-3 px-4 py-2">
+                      <Link href={`/dashboard/staff/${uid}`} className="min-w-0 flex-1 truncate text-sm hover:underline">{name}</Link>
+                      <form action={removeFromTeam.bind(null, id, uid)}>
+                        <ConfirmButton message={`Remove ${name} from this project?`} className="flex h-8 w-8 items-center justify-center rounded-full text-mist hover:bg-red-500/10 hover:text-red-200">
+                          <X size={14} aria-label={`Remove ${name}`} />
+                        </ConfirmButton>
+                      </form>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mb-4 text-sm text-mist">Nobody yet.</p>
+              )}
+              <PickForm
+                action={addToTeam.bind(null, id)}
+                name="userId"
+                label="Add staff"
+                options={team.filter((t) => !project.team[t.id]).map((t) => ({ id: t.id, label: t.name }))}
+                submit="Add"
+              />
+            </div>
             <form action={deleteProject.bind(null, id)}>
               <ConfirmButton
                 message={`Delete "${project.name}" with all its bugs, updates and time entries? This cannot be undone.`}

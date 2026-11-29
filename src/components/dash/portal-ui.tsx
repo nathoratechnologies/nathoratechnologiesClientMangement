@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Check, Bug as BugIcon, FolderKanban } from "lucide-react";
-import { BUG_STATUS_LABEL, PROJECT_STATUS_LABEL, fmtDuration } from "@/lib/portal-config";
+import { Check, Bug as BugIcon, FolderKanban, ListChecks } from "lucide-react";
+import { PROJECT_STATUS_LABEL, fmtDuration, statusLabels } from "@/lib/portal-config";
 import { ref, timeAgo } from "./ui";
 import { LiveClock, LiveTotal } from "./Live";
 
@@ -46,8 +46,8 @@ export function Badge({ tone, children }: { tone: Tone; children: React.ReactNod
 export const ProjectStatusBadge = ({ status }: { status: string }) => (
   <Badge tone={PROJECT_TONE[status] ?? "muted"}>{PROJECT_STATUS_LABEL[status] ?? status}</Badge>
 );
-export const BugStatusBadge = ({ status }: { status: string }) => (
-  <Badge tone={BUG_TONE[status] ?? "muted"}>{BUG_STATUS_LABEL[status] ?? status}</Badge>
+export const BugStatusBadge = ({ status, kind }: { status: string; kind?: string }) => (
+  <Badge tone={kind === "TASK" && status === "REPORTED" ? "gold" : (BUG_TONE[status] ?? "muted")}>{statusLabels(kind)[status] ?? status}</Badge>
 );
 export const PriorityBadge = ({ priority }: { priority: string }) => (
   <Badge tone={PRIORITY_TONE[priority] ?? "muted"}>{priority.charAt(0) + priority.slice(1).toLowerCase()}</Badge>
@@ -125,6 +125,7 @@ export function Stat({ label, value, sub, icon: Icon }: { label: string; value: 
 
 type BugRow = {
   id: string;
+  kind?: string;
   title: string;
   projectName: string;
   status: string;
@@ -134,14 +135,18 @@ type BugRow = {
   workingNow: Record<string, string>;
 };
 
-export function BugList({ items, showProject = true, hours }: { items: BugRow[]; showProject?: boolean; hours?: Record<string, number> }) {
-  if (!items.length) return <div className="card p-10 text-center text-mist">No bugs here. 🎉</div>;
+export function BugList({ items, showProject = true, hours, empty = "No bugs here. 🎉" }: { items: BugRow[]; showProject?: boolean; hours?: Record<string, number>; empty?: string }) {
+  if (!items.length) return <div className="card p-10 text-center text-mist">{empty}</div>;
   return (
     <ul className="card divide-y divide-white/5 overflow-hidden">
       {items.map((b) => (
         <li key={b.id}>
           <Link href={`/dashboard/bugs/${b.id}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4 transition hover:bg-white/[0.04]">
-            <BugIcon size={18} className="shrink-0 text-mist" aria-hidden="true" />
+            {b.kind === "TASK" ? (
+              <ListChecks size={18} className="shrink-0 text-gold-400" aria-label="Task" />
+            ) : (
+              <BugIcon size={18} className="shrink-0 text-mist" aria-label="Bug" />
+            )}
             <div className="min-w-0 flex-1">
               <p className="truncate font-semibold">
                 {b.title} <span className="text-sm font-normal text-mist">{ref(b.id)}</span>
@@ -155,7 +160,7 @@ export function BugList({ items, showProject = true, hours }: { items: BugRow[];
             <div className="flex flex-wrap items-center gap-2">
               <WorkingNow who={b.workingNow} compact />
               <PriorityBadge priority={b.priority} />
-              <BugStatusBadge status={b.status} />
+              <BugStatusBadge status={b.status} kind={b.kind} />
             </div>
           </Link>
         </li>
@@ -213,7 +218,7 @@ export function Tabs({ tabs, active }: { tabs: { href: string; label: string; ke
   );
 }
 
-type WorkEntry = { id: string; userName: string; startedAt: Date; endedAt: Date | null; bugTitle: string | null; note: string };
+type WorkEntry = { id: string; userName: string; startedAt: Date; endedAt: Date | null; bugTitle: string | null; bugKind?: string | null; note: string };
 const clockIST = (d: Date) => d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 const dayIST = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
@@ -246,7 +251,7 @@ export function WorkStatus({ entries, now }: { entries: WorkEntry[]; now: number
               <LiveClock startedAt={r.startedAt.toISOString()} className="my-1 block text-3xl font-bold text-emerald-100" />
               <p className="text-sm text-mist">
                 {r.userName} started at {clockIST(r.startedAt)}
-                {r.bugTitle ? ` · Bug: ${r.bugTitle}` : ""}
+                {r.bugTitle ? ` · ${r.bugKind === "TASK" ? "Task" : "Bug"}: ${r.bugTitle}` : ""}
                 {r.note ? ` · ${r.note}` : ""}
               </p>
             </li>

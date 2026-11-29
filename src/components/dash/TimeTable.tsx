@@ -14,6 +14,7 @@ export function TimeTable({
   money,
   showProject,
   canDelete,
+  plainTasks,
 }: {
   entries: TimeEntry[];
   now: number;
@@ -21,6 +22,8 @@ export function TimeTable({
   money?: { rate: number; currency: string };
   showProject?: boolean;
   canDelete?: boolean;
+  /** Clients can't open tasks, so show those as plain text. */
+  plainTasks?: boolean;
 }) {
   if (!entries.length) return <div className="card p-8 text-center text-sm text-mist">No time logged yet.</div>;
   return (
@@ -52,8 +55,10 @@ export function TimeTable({
                   {showProject && (
                     <Link href={`/dashboard/projects/${e.projectId}`} className="block font-medium hover:underline">{e.projectName}</Link>
                   )}
-                  {e.bugId ? (
-                    <Link href={`/dashboard/bugs/${e.bugId}`} className="text-gold-300 hover:underline">🐞 {e.bugTitle}</Link>
+                  {e.bugId && plainTasks && e.bugKind === "TASK" ? (
+                    <span className="text-gold-300">✓ Task: {e.bugTitle}</span>
+                  ) : e.bugId ? (
+                    <Link href={`/dashboard/bugs/${e.bugId}`} className="text-gold-300 hover:underline">{e.bugKind === "TASK" ? "✓ Task:" : "🐞"} {e.bugTitle}</Link>
                   ) : (
                     !showProject && <span className="text-mist">General work</span>
                   )}

@@ -20,6 +20,8 @@ export type Project = {
   currency: string;
   liveUrl: string | null;
   workingNow: WorkingNow;
+  /** userId -> name of the staff the admin put on this project. */
+  team: Record<string, string>;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -35,6 +37,8 @@ export type ProjectUpdate = {
 
 export type Bug = {
   id: string;
+  /** "BUG" (reported by the client) or "TASK" (work the admin assigns to staff; not shown to clients). */
+  kind: "BUG" | "TASK";
   projectId: string;
   projectName: string;
   clientId: string;
@@ -67,6 +71,8 @@ export type TimeEntry = {
   clientId: string;
   bugId: string | null;
   bugTitle: string | null;
+  /** Whether bugId points at a "BUG" or a "TASK". */
+  bugKind: "BUG" | "TASK" | null;
   userId: string;
   userName: string;
   note: string;
@@ -87,12 +93,12 @@ const byNewest = <T extends { createdAt: Date }>(a: T, b: T) => b.createdAt.getT
 
 const projectOf = (d: DocumentSnapshot): Project => {
   const p = fromDoc<Project>(d, ["createdAt", "updatedAt"]);
-  return { ...p, hourlyRate: Number(p.hourlyRate) || 0, currency: p.currency || "INR", liveUrl: p.liveUrl ?? null, workingNow: p.workingNow ?? {} };
+  return { ...p, hourlyRate: Number(p.hourlyRate) || 0, currency: p.currency || "INR", liveUrl: p.liveUrl ?? null, workingNow: p.workingNow ?? {}, team: p.team ?? {} };
 };
 const updateOf = (d: DocumentSnapshot) => fromDoc<ProjectUpdate>(d, ["createdAt"]);
 const bugOf = (d: DocumentSnapshot): Bug => {
   const b = fromDoc<Bug>(d, ["createdAt", "updatedAt"]);
-  return { ...b, workingNow: b.workingNow ?? {} };
+  return { ...b, kind: b.kind === "TASK" ? "TASK" : "BUG", workingNow: b.workingNow ?? {} };
 };
 const noteOf = (d: DocumentSnapshot) => fromDoc<BugNote>(d, ["createdAt"]);
 const entryOf = (d: DocumentSnapshot): TimeEntry => {
@@ -104,6 +110,7 @@ const entryOf = (d: DocumentSnapshot): TimeEntry => {
     clientId: x.clientId ?? "",
     bugId: x.bugId ?? null,
     bugTitle: x.bugTitle ?? null,
+    bugKind: x.bugId ? (x.bugKind === "TASK" ? "TASK" : "BUG") : null,
     userId: x.userId,
     userName: x.userName ?? "",
     note: x.note ?? "",
@@ -131,13 +138,14 @@ export async function listProjects(scope: { clientId?: string } = {}) {
 }
 
 export async function getProject(id: string) {
+  if (!id) return null;
   const d = await projects().doc(id).get();
   return d.exists ? projectOf(d) : null;
 }
 
 export async function createProject(p: Pick<Project, "name" | "description" | "clientId" | "clientName" | "status" | "hourlyRate" | "currency" | "liveUrl">) {
   const now = new Date();
-  const ref = await projects().add({ ...p, workingNow: {}, createdAt: now, updatedAt: now });
+  const ref = await projects().add({ ...p, workingNow: {}, team: {}, createdAt: now, updatedAt: now });
   return (await getProject(ref.id))!;
 }
 
@@ -145,18 +153,32 @@ export async function updateProject(id: string, data: Partial<Pick<Project, "nam
   await projects().doc(id).update({ ...data, updatedAt: new Date() });
 }
 
+/** Adds (name) or removes (null) a staff member from the project's team. */
+export async function setProjectTeam(projectId: string, userId: string, name: string | null) {
+  await projects().doc(projectId).update({ [`team.${userId}`]: name ?? FieldValue.delete() });
+}
+
+/** Projects a staff member works on: on the team, or with a task / bug assigned to them. */
+export async function listStaffProjects(userId: string) {
+  const [all, mine] = await Promise.all([listProjects(), listBugs({ assignedToId: userId })]);
+  const viaWork = new Set(mine.map((b) => b.projectId));
+  return all.filter((p) => p.team[userId] || viaWork.has(p.id));
+}
+
 /** Removes the project with its updates, bugs (and their notes), documents, payments and time entries. */
 export async function deleteProject(id: string) {
-  const [b, t, f, pay] = await Promise.all([
+  const [b, t, f, pay, days] = await Promise.all([
     bugs().where("projectId", "==", id).get(),
     entries().where("projectId", "==", id).get(),
     firestore.collection("files").where("projectId", "==", id).get(),
     firestore.collection("payments").where("projectId", "==", id).get(),
+    firestore.collection("billDays").where("projectId", "==", id).get(),
   ]);
   await Promise.all([...b.docs, ...f.docs, ...pay.docs].map((d) => firestore.recursiveDelete(d.ref)));
-  for (let i = 0; i < t.docs.length; i += 400) {
+  const flat = [...t.docs, ...days.docs];
+  for (let i = 0; i < flat.length; i += 400) {
     const batch = firestore.batch();
-    t.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+    flat.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
     await batch.commit();
   }
   await firestore.recursiveDelete(projects().doc(id));
@@ -191,18 +213,27 @@ export async function listBugs(scope: BugScope = {}) {
 }
 
 export async function getBug(id: string) {
+  if (!id) return null;
   const d = await bugs().doc(id).get();
   return d.exists ? bugOf(d) : null;
 }
 
-export async function createBug(b: Omit<Bug, "id" | "createdAt" | "updatedAt" | "status" | "assignedToId" | "assignedToName" | "workingNow">) {
+export async function createBug(b: Omit<Bug, "id" | "kind" | "createdAt" | "updatedAt" | "status" | "assignedToId" | "assignedToName" | "workingNow">) {
   const now = new Date();
-  const ref = await bugs().add({ ...b, status: "REPORTED", assignedToId: null, assignedToName: null, workingNow: {}, createdAt: now, updatedAt: now });
+  const ref = await bugs().add({ ...b, kind: "BUG", status: "REPORTED", assignedToId: null, assignedToName: null, workingNow: {}, createdAt: now, updatedAt: now });
   await projects().doc(b.projectId).update({ updatedAt: now });
   return (await getBug(ref.id))!;
 }
 
-export async function updateBug(id: string, data: Partial<Pick<Bug, "status" | "priority" | "assignedToId" | "assignedToName">>) {
+/** A task the admin gives to a staff member (status "Assigned" when someone is chosen, else "To do"). */
+export async function createTask(t: Omit<Bug, "id" | "kind" | "createdAt" | "updatedAt" | "status" | "workingNow">) {
+  const now = new Date();
+  const ref = await bugs().add({ ...t, kind: "TASK", status: t.assignedToId ? "ASSIGNED" : "REPORTED", workingNow: {}, createdAt: now, updatedAt: now });
+  await projects().doc(t.projectId).update({ updatedAt: now });
+  return (await getBug(ref.id))!;
+}
+
+export async function updateBug(id: string, data: Partial<Pick<Bug, "status" | "priority" | "assignedToId" | "assignedToName" | "title" | "description">>) {
   await bugs().doc(id).update({ ...data, updatedAt: new Date() });
 }
 
@@ -250,6 +281,7 @@ export async function listRunning(userId?: string) {
 }
 
 export async function getEntry(id: string) {
+  if (!id) return null;
   const d = await entries().doc(id).get();
   return d.exists ? entryOf(d) : null;
 }
@@ -286,6 +318,7 @@ export async function startTimer(user: { id: string; name: string }, project: Pr
       clientId: project.clientId,
       bugId: bug?.id ?? null,
       bugTitle: bug?.title ?? null,
+      bugKind: bug?.kind ?? null,
       userId: user.id,
       userName: user.name,
       note,
@@ -375,10 +408,11 @@ const fileOf = (d: DocumentSnapshot): ProjectFile => {
   return { ...f, category: f.category || "DOCUMENT" };
 };
 
-/** Who may see a project: admin, its client, or staff with a bug assigned on it. */
-export async function canViewProject(user: { id: string; role: string }, p: { id: string; clientId: string }) {
+/** Who may see a project: admin, its client, or staff on its team / with a task or bug assigned on it. */
+export async function canViewProject(user: { id: string; role: string }, p: { id: string; clientId: string; team?: Record<string, string> }) {
   if (user.role === "ADMIN") return true;
   if (user.role === "USER") return p.clientId === user.id;
+  if (p.team?.[user.id]) return true;
   return (await listBugs({ assignedToId: user.id })).some((b) => b.projectId === p.id);
 }
 
@@ -452,13 +486,18 @@ export type Payment = {
   reference: string;
   note: string;
   recordedByName: string;
+  /** Sequential invoice number, e.g. NT-2026-0007 (older payments have none). */
+  invoiceNo: string | null;
+  /** Work days this payment settles (YYYY-MM-DD, India time), when the admin chose a range. */
+  coversFrom: string | null;
+  coversTo: string | null;
   createdAt: Date;
 };
 
 const payments = () => firestore.collection("payments");
 const paymentOf = (d: DocumentSnapshot): Payment => {
   const p = fromDoc<Payment>(d, ["paidOn", "createdAt"]);
-  return { ...p, amount: Number(p.amount) || 0, currency: p.currency || "INR" };
+  return { ...p, amount: Number(p.amount) || 0, currency: p.currency || "INR", invoiceNo: p.invoiceNo ?? null, coversFrom: p.coversFrom ?? null, coversTo: p.coversTo ?? null };
 };
 
 export async function listPayments(scope: { projectId?: string; clientId?: string } = {}) {
@@ -471,17 +510,95 @@ export async function listPayments(scope: { projectId?: string; clientId?: strin
 }
 
 export async function getPayment(id: string) {
+  if (!id) return null;
   const d = await payments().doc(id).get();
   return d.exists ? paymentOf(d) : null;
 }
 
-export async function addPayment(p: Omit<Payment, "id" | "createdAt">) {
+/** Saves the payment with the next invoice number for its year (NT-2026-0001, NT-2026-0002…). */
+export async function addPayment(p: Omit<Payment, "id" | "createdAt" | "invoiceNo">) {
   const now = new Date();
-  const ref = await payments().add({ ...p, createdAt: now });
+  const year = p.paidOn.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 4);
+  const counter = firestore.collection("counters").doc(`invoice-${year}`);
+  const ref = payments().doc();
+  const invoiceNo = await firestore.runTransaction(async (tx) => {
+    const c = await tx.get(counter);
+    const next = (Number(c.get("last")) || 0) + 1;
+    const no = `NT-${year}-${String(next).padStart(4, "0")}`;
+    tx.set(counter, { last: next });
+    tx.set(ref, { ...p, invoiceNo: no, createdAt: now });
+    return no;
+  });
   await projects().doc(p.projectId).update({ updatedAt: now });
-  return ref.id;
+  return { id: ref.id, invoiceNo };
 }
 
+/** Deletes the payment and un-marks any days it had settled. */
 export async function deletePayment(id: string) {
-  await payments().doc(id).delete();
+  const linked = await billDays().where("paymentId", "==", id).get();
+  const batch = firestore.batch();
+  linked.docs.forEach((d) => batch.update(d.ref, { paid: false, paidAt: null, paymentId: null }));
+  batch.delete(payments().doc(id));
+  await batch.commit();
+}
+
+/* ---------- Day-wise bill status (paid / not paid, sent) ---------- */
+
+export type BillDay = {
+  projectId: string;
+  day: string;
+  paid: boolean;
+  paidAt: Date | null;
+  paymentId: string | null;
+  sentAt: Date | null;
+};
+
+const billDays = () => firestore.collection("billDays");
+const billDayId = (projectId: string, day: string) => `${projectId}_${day}`;
+
+/** day (YYYY-MM-DD) -> status, for one project. */
+export async function listBillDays(projectId: string) {
+  const q = await billDays().where("projectId", "==", projectId).get();
+  return new Map(
+    q.docs.map((d) => {
+      const x = d.data();
+      const b: BillDay = {
+        projectId,
+        day: x.day,
+        paid: !!x.paid,
+        paidAt: x.paidAt ? toDate(x.paidAt) : null,
+        paymentId: x.paymentId ?? null,
+        sentAt: x.sentAt ? toDate(x.sentAt) : null,
+      };
+      return [b.day, b] as const;
+    }),
+  );
+}
+
+/** Marks days paid or unpaid (optionally linking the payment that settled them). */
+export async function setDaysPaid(project: Pick<Project, "id" | "clientId">, days: string[], paid: boolean, paymentId: string | null = null) {
+  const now = new Date();
+  for (let i = 0; i < days.length; i += 400) {
+    const batch = firestore.batch();
+    for (const day of days.slice(i, i + 400)) {
+      batch.set(
+        billDays().doc(billDayId(project.id, day)),
+        { projectId: project.id, clientId: project.clientId, day, paid, paidAt: paid ? now : null, paymentId: paid ? paymentId : null },
+        { merge: true },
+      );
+    }
+    await batch.commit();
+  }
+}
+
+/** Remembers that the bill for these days went out on WhatsApp. */
+export async function markDaysSent(project: Pick<Project, "id" | "clientId">, days: string[]) {
+  const now = new Date();
+  for (let i = 0; i < days.length; i += 400) {
+    const batch = firestore.batch();
+    for (const day of days.slice(i, i + 400)) {
+      batch.set(billDays().doc(billDayId(project.id, day)), { projectId: project.id, clientId: project.clientId, day, sentAt: now }, { merge: true });
+    }
+    await batch.commit();
+  }
 }

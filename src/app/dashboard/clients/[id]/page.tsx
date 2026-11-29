@@ -20,7 +20,7 @@ export default async function ClientDetail({ params }: { params: Promise<{ id: s
 
   const [projects, bugs, entries, payments] = await Promise.all([
     listProjects({ clientId: id }),
-    listBugs({ clientId: id }),
+    listBugs({ clientId: id }).then((b) => b.filter((x) => x.kind === "BUG")),
     listEntries({ clientId: id }),
     listPayments({ clientId: id }),
   ]);

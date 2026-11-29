@@ -32,6 +32,21 @@ export const BUG_STATUS_LABEL: Record<string, string> = {
 export const BUG_PIPELINE = ["REPORTED", "ASSIGNED", "DEVELOPING", "PROCESSING", "DEPLOYING", "FIXED"] as const;
 export const OPEN_BUG_STATUSES: readonly string[] = ["REPORTED", "ASSIGNED", "DEVELOPING", "PROCESSING", "DEPLOYING"];
 
+/**
+ * Tasks are work items the admin gives to staff. They live with bugs (kind "TASK")
+ * and share the same statuses, shown with task wording.
+ */
+export const TASK_STATUS_LABEL: Record<string, string> = {
+  REPORTED: "To do",
+  ASSIGNED: "Assigned",
+  DEVELOPING: "In progress",
+  PROCESSING: "Testing",
+  DEPLOYING: "Deploying",
+  FIXED: "Done",
+  CLOSED: "Cancelled",
+};
+export const statusLabels = (kind: string | undefined) => (kind === "TASK" ? TASK_STATUS_LABEL : BUG_STATUS_LABEL);
+
 export const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
@@ -104,3 +119,6 @@ export function sumByCurrency(items: { amount: number; currency: string }[]) {
 }
 export const fmtTotals = (map: Map<string, number>, fallback = "INR") =>
   [...map.entries()].map(([c, a]) => fmtMoney(a, c)).join(" + ") || fmtMoney(0, fallback);
+
+/** Invoice number shown for a payment (older payments without one get a number from their id). */
+export const invoiceNoOf = (p: { id: string; invoiceNo?: string | null }) => p.invoiceNo || `INV-${p.id.slice(-6).toUpperCase()}`;

@@ -5,13 +5,13 @@ import { listUsers } from "@/lib/db";
 import { getBug, getProject, listBugNotes, listEntries, listRunning, totalMs, groupHours, requestTime } from "@/lib/portal";
 import { requireUser, canAccessBug } from "@/lib/auth";
 import { addBugComment, addManualTime, deleteBug, updateBug } from "@/lib/portal-actions";
-import { BUG_PIPELINE, BUG_STATUSES, BUG_STATUS_LABEL, PRIORITIES, fmtDuration, fmtMoney } from "@/lib/portal-config";
+import { BUG_PIPELINE, BUG_STATUSES, PRIORITIES, fmtDuration, fmtMoney, statusLabels } from "@/lib/portal-config";
 import { ref, timeAgo } from "@/components/dash/ui";
 import { BugStatusBadge, Pipeline, PriorityBadge, WorkStatus, WorkingNow } from "@/components/dash/portal-ui";
-import { TimerControl } from "@/components/dash/TimerControl";
-import { ManualTimeForm } from "@/components/dash/PortalForms";
+import { StopTimerForm, TimerControl } from "@/components/dash/TimerControl";
+import { ManualTimeForm, TimerStartForm } from "@/components/dash/PortalForms";
 import { TimeTable } from "@/components/dash/TimeTable";
-import { ConfirmButton, LiveTotal, PendingButton } from "@/components/dash/Live";
+import { ConfirmButton, LiveClock, LiveTotal, PendingButton } from "@/components/dash/Live";
 
 export default async function BugDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -21,12 +21,13 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
 
   const isAdmin = user.role === "ADMIN";
   const team = user.role !== "USER";
-  const [project, notes, entries, running, staff] = await Promise.all([
+  const [project, notes, entries, running, staff, assigneeRun] = await Promise.all([
     getProject(bug.projectId),
     listBugNotes(id),
     listEntries({ bugId: id }),
     team ? listRunning(user.id).then((r) => r[0] ?? null) : Promise.resolve(null),
     isAdmin ? listUsers().then((u) => u.filter((x) => x.active && x.role !== "USER")) : Promise.resolve([]),
+    isAdmin && bug.assignedToId && bug.assignedToId !== user.id ? listRunning(bug.assignedToId).then((r) => r[0] ?? null) : Promise.resolve(null),
   ]);
   const now = await requestTime();
   const closedMs = totalMs(entries.filter((e) => e.endedAt), now);
@@ -34,19 +35,22 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
   const showMoney = user.role !== "STAFF" && project && project.hourlyRate > 0;
   const people = groupHours(entries, (e) => [e.userId, e.userName], now);
   const canTime = team && (isAdmin || bug.assignedToId === user.id) && bug.status !== "CLOSED";
+  const isTask = bug.kind === "TASK";
+  const noun = isTask ? "task" : "bug";
+  const labels = statusLabels(bug.kind);
 
   return (
     <>
-      <Link href={`/dashboard/projects/${bug.projectId}?tab=bugs`} className="mb-6 inline-flex items-center gap-2 text-sm text-mist hover:text-white">
+      <Link href={`/dashboard/projects/${bug.projectId}?tab=${isTask ? "tasks" : "bugs"}`} className="mb-6 inline-flex items-center gap-2 text-sm text-mist hover:text-white">
         <ArrowLeft size={16} aria-hidden="true" /> {bug.projectName}
       </Link>
 
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-sm text-mist">Bug {ref(bug.id)} · reported by {bug.reportedByName} · {timeAgo(bug.createdAt)}</p>
+          <p className="text-sm text-mist">{isTask ? "Task" : "Bug"} {ref(bug.id)} · {isTask ? "created" : "reported"} by {bug.reportedByName} · {timeAgo(bug.createdAt)}</p>
           <h1 className="font-display mt-1 text-2xl font-bold break-words sm:text-3xl">{bug.title}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <BugStatusBadge status={bug.status} />
+            <BugStatusBadge status={bug.status} kind={bug.kind} />
             <PriorityBadge priority={bug.priority} />
             <WorkingNow who={bug.workingNow} />
           </div>
@@ -54,12 +58,12 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
       </div>
 
       <div className="card mb-6 p-6">
-        <Pipeline steps={BUG_PIPELINE} labels={BUG_STATUS_LABEL} current={bug.status} offLabel="This bug was closed without a fix." />
+        <Pipeline steps={BUG_PIPELINE} labels={labels} current={bug.status} offLabel={isTask ? "This task was cancelled." : "This bug was closed without a fix."} />
         <p className="mt-5 text-center text-sm text-mist">
           {bug.assignedToName ? (
             <>Assigned to <span className="font-semibold text-white">{bug.assignedToName}</span></>
           ) : (
-            "Waiting to be assigned to a developer"
+            `Waiting to be assigned${isTask ? "" : " to a developer"}`
           )}
           {" · "}time spent <span className="font-semibold text-white"><LiveTotal baseMs={closedMs} running={runningStarts} show="duration" serverNow={now} /></span>
         </p>
@@ -96,7 +100,7 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
             </ol>
             <form action={addBugComment.bind(null, id)} className="mt-5 flex gap-2 border-t border-white/10 pt-5">
               <label htmlFor="comment" className="sr-only">Add a comment</label>
-              <textarea id="comment" name="body" rows={2} required className="input resize-none" placeholder={team ? "Reply to the client…" : "Add more details or a question…"} />
+              <textarea id="comment" name="body" rows={2} required className="input resize-none" placeholder={isTask ? "Add a note for the team…" : team ? "Reply to the client…" : "Add more details or a question…"} />
               <PendingButton pendingText="" className="btn-gold !h-auto !px-4">
                 <Send size={16} aria-label="Send" />
               </PendingButton>
@@ -113,7 +117,23 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
 
         <div className="order-1 space-y-6 lg:order-2">
           {user.role === "USER" && <WorkStatus entries={entries} now={now} />}
-          {canTime && <TimerControl running={running} projectId={bug.projectId} bugId={bug.id} title="Work on this bug" admin={isAdmin} />}
+          {canTime && <TimerControl running={running} projectId={bug.projectId} bugId={bug.id} title={`Work on this ${noun}`} admin={isAdmin} />}
+          {isAdmin && bug.assignedToId && bug.assignedToId !== user.id && bug.status !== "CLOSED" && (
+            <div className={`card p-5 ${assigneeRun?.bugId === bug.id ? "border-emerald-400/40 bg-emerald-500/[0.06]" : ""}`}>
+              <h2 className="font-display mb-3 font-semibold">{bug.assignedToName}&apos;s timer</h2>
+              {assigneeRun?.bugId === bug.id ? (
+                <div className="flex items-center justify-between gap-3">
+                  <LiveClock startedAt={assigneeRun.startedAt.toISOString()} className="text-2xl font-bold text-emerald-200" />
+                  <StopTimerForm entryId={assigneeRun.id} admin={false} compact />
+                </div>
+              ) : (
+                <>
+                  {assigneeRun && <p className="mb-3 text-sm text-mist">Running on “{assigneeRun.bugTitle ?? assigneeRun.projectName}”. Starting here stops that one.</p>}
+                  <TimerStartForm projectId={bug.projectId} bugId={bug.id} forUserId={bug.assignedToId} />
+                </>
+              )}
+            </div>
+          )}
           {canTime && (
             <details className="card p-5">
               <summary className="font-display cursor-pointer font-semibold">Forgot the timer? Add time</summary>
@@ -123,7 +143,7 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
                 people={isAdmin ? staff.map((s) => ({ id: s.id, name: s.name })) : undefined}
                 bugs={[]}
                 defaultBugId={bug.id}
-                meId={user.id}
+                meId={bug.assignedToId ?? user.id}
               />
             </details>
           )}
@@ -134,7 +154,7 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
               <div>
                 <label className="label" htmlFor="status">Status</label>
                 <select id="status" name="status" defaultValue={bug.status} className="input">
-                  {BUG_STATUSES.map((s) => <option key={s} value={s}>{BUG_STATUS_LABEL[s]}</option>)}
+                  {BUG_STATUSES.map((s) => <option key={s} value={s}>{labels[s]}</option>)}
                 </select>
               </div>
               {isAdmin && (
@@ -159,7 +179,7 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
           )}
 
           <div className="card p-5">
-            <h2 className="font-display mb-3 font-semibold">Time on this bug</h2>
+            <h2 className="font-display mb-3 font-semibold">Time on this {noun}</h2>
             <p className="font-display text-3xl font-bold"><LiveTotal baseMs={closedMs} running={runningStarts} show="duration" serverNow={now} /></p>
             {showMoney && (
               <p className="mt-1 text-sm text-mist">
@@ -180,8 +200,8 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
 
           {isAdmin && (
             <form action={deleteBug.bind(null, id)}>
-              <ConfirmButton message="Delete this bug? Logged hours stay on the project." className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-red-400/30 text-sm text-red-200 hover:bg-red-500/10">
-                <Trash2 size={16} aria-hidden="true" /> Delete bug
+              <ConfirmButton message={`Delete this ${noun}? Logged hours stay on the project.`} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-red-400/30 text-sm text-red-200 hover:bg-red-500/10">
+                <Trash2 size={16} aria-hidden="true" /> Delete {noun}
               </ConfirmButton>
             </form>
           )}

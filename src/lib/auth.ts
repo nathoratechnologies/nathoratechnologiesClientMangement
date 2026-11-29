@@ -44,11 +44,14 @@ export function canAccessEnquiry(user: CurrentUser, e: { userId: string | null; 
   return e.userId === user.id;
 }
 
-/** Can this user open the bug? Staff: only bugs assigned to them. Clients: only bugs on their projects. */
-export function canAccessBug(user: CurrentUser, b: { clientId: string; assignedToId: string | null }) {
+/**
+ * Can this user open the bug / task? Staff: only ones assigned to them.
+ * Clients: bugs on their projects (tasks are internal to the team).
+ */
+export function canAccessBug(user: CurrentUser, b: { clientId: string; assignedToId: string | null; kind?: string }) {
   if (user.role === "ADMIN") return true;
   if (user.role === "STAFF") return b.assignedToId === user.id;
-  return b.clientId === user.id;
+  return b.clientId === user.id && b.kind !== "TASK";
 }
 
 /** Clients see their own projects. Staff see projects where they have assigned bugs (checked by the caller). */

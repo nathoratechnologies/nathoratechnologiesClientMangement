@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion } from "motion/react";
-import { LayoutDashboard, Inbox, Users, MessageCircle, UserCircle, LogOut, Globe, FolderKanban, Bug, Timer, Building2, Wallet } from "lucide-react";
+import { LayoutDashboard, Inbox, Users, MessageCircle, UserCircle, LogOut, Globe, FolderKanban, Bug, Timer, Building2, Wallet, ListChecks, UserCog, Video } from "lucide-react";
 import { Logo } from "../Logo";
 import { logout } from "@/lib/actions";
 
@@ -13,13 +13,16 @@ const NAV = {
     { href: "/dashboard/projects", label: "Projects", icon: FolderKanban },
     { href: "/dashboard/bugs", label: "Bugs", icon: Bug },
     { href: "/dashboard/payments", label: "Payments", icon: Wallet },
+    { href: "/dashboard/meetings", label: "Meetings", icon: Video },
     { href: "/dashboard/enquiries", label: "Enquiries", icon: Inbox },
     { href: "/dashboard/profile", label: "Profile", icon: UserCircle },
   ],
   STAFF: [
     { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
-    { href: "/dashboard/bugs", label: "My bugs", icon: Bug },
+    { href: "/dashboard/tasks", label: "My tasks", icon: ListChecks },
+    { href: "/dashboard/projects", label: "Projects", icon: FolderKanban },
     { href: "/dashboard/time", label: "My time", icon: Timer },
+    { href: "/dashboard/meetings", label: "Meetings", icon: Video },
     { href: "/dashboard/enquiries", label: "Enquiries", icon: Inbox },
     { href: "/dashboard/profile", label: "Profile", icon: UserCircle },
   ],
@@ -27,9 +30,12 @@ const NAV = {
     { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
     { href: "/dashboard/clients", label: "Clients", icon: Building2 },
     { href: "/dashboard/projects", label: "Projects", icon: FolderKanban },
+    { href: "/dashboard/staff", label: "Staff", icon: UserCog },
+    { href: "/dashboard/tasks", label: "Tasks", icon: ListChecks },
     { href: "/dashboard/bugs", label: "Bugs", icon: Bug },
     { href: "/dashboard/time", label: "Time", icon: Timer },
     { href: "/dashboard/payments", label: "Payments", icon: Wallet },
+    { href: "/dashboard/meetings", label: "Meetings", icon: Video },
     { href: "/dashboard/enquiries", label: "Enquiries", icon: Inbox },
     { href: "/dashboard/users", label: "Users", icon: Users },
     { href: "/dashboard/whatsapp", label: "WhatsApp", icon: MessageCircle },

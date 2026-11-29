@@ -51,3 +51,17 @@ export function BillPanel({
     </div>
   );
 }
+
+/** One button that runs a server action and shows its result (e.g. "Send all on WhatsApp"). */
+export function ActionButton({ action, label, pendingLabel = "Sending…", className = "btn-ghost" }: { action: (state: FormState) => Promise<FormState>; label: string; pendingLabel?: string; className?: string }) {
+  const [state, run, pending] = useActionState<FormState, FormData>(async (s) => action(s), undefined);
+  return (
+    <form action={run} className="grid gap-2">
+      <button className={className} disabled={pending}>
+        <Send size={16} aria-hidden="true" /> {pending ? pendingLabel : label}
+      </button>
+      {state?.error && <p role="alert" className="text-sm text-red-300">{state.error}</p>}
+      {state?.ok && <p role="status" className="text-sm text-emerald-300">{state.message}</p>}
+    </form>
+  );
+}

@@ -10,7 +10,7 @@ export function toWaNumber(phone: string) {
   return d.replace(/^0+/, "");
 }
 
-type Kind = "CUSTOMER_CONFIRMATION" | "ADMIN_ALERT" | "BUG_ALERT" | "BILL" | "MANUAL";
+type Kind = "CUSTOMER_CONFIRMATION" | "ADMIN_ALERT" | "BUG_ALERT" | "BILL" | "MANUAL" | "MEETING";
 
 /** True when the WhatsApp Cloud API keys are set, so the app can send messages itself. */
 export const whatsAppConfigured = () => !!(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID);

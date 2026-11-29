@@ -169,10 +169,13 @@ export function PostUpdateForm({ action }: { action: Action }) {
   );
 }
 
-/** Start-timer form. "Started at" lets you back-date it when you forgot to press Start. */
-export function TimerStartForm({ projectId, bugId, compact }: { projectId: string; bugId?: string | null; compact?: boolean }) {
+/**
+ * Start-timer form. "Started at" lets you back-date it when you forgot to press Start.
+ * `forUserId` (admin only) starts the timer for that staff member instead of yourself.
+ */
+export function TimerStartForm({ projectId, bugId, compact, forUserId }: { projectId: string; bugId?: string | null; compact?: boolean; forUserId?: string }) {
   const [state, run, pending] = useActionState<FormState, FormData>(startTimer, undefined);
-  const id = bugId ?? projectId;
+  const id = `${forUserId ?? "me"}-${bugId ?? projectId}`;
   const button = (
     <button className={compact ? "btn-gold !min-h-10 !px-4 !py-2 text-sm" : "btn-gold w-full"} disabled={pending} aria-busy={pending}>
       {pending ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Play size={compact ? 12 : 16} fill="currentColor" aria-hidden="true" />}
@@ -183,6 +186,7 @@ export function TimerStartForm({ projectId, bugId, compact }: { projectId: strin
     <form action={run} className={compact ? "grid justify-items-end gap-1" : "grid gap-3"}>
       <input type="hidden" name="projectId" value={projectId} />
       {bugId && <input type="hidden" name="bugId" value={bugId} />}
+      {forUserId && <input type="hidden" name="userId" value={forUserId} />}
       {!compact && (
         <>
           <label htmlFor={`note-${id}`} className="sr-only">What are you working on?</label>
@@ -200,7 +204,23 @@ export function TimerStartForm({ projectId, bugId, compact }: { projectId: strin
   );
 }
 
-export function ManualTimeForm({ action, people, bugs, meId, defaultBugId }: { action: Action; people?: { id: string; name: string }[]; bugs: { id: string; title: string }[]; meId: string; defaultBugId?: string }) {
+export function ManualTimeForm({
+  action,
+  people,
+  bugs,
+  meId,
+  defaultBugId,
+  projects,
+}: {
+  action: Action;
+  people?: { id: string; name: string }[];
+  bugs: { id: string; title: string; kind?: string }[];
+  /** Pre-selected person (the admin's own id, or the staff member whose page this is). */
+  meId: string;
+  defaultBugId?: string;
+  /** Lets the person pick the project (when the form isn't bound to one). Tasks then list their project. */
+  projects?: { id: string; label: string }[];
+}) {
   const { state, run, pending, key } = useForm(action);
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   return (
@@ -229,14 +249,22 @@ export function ManualTimeForm({ action, people, bugs, meId, defaultBugId }: { a
           <input id="m-to" name="to" type="time" className="input" required />
         </div>
       </div>
+      {projects && (
+        <div>
+          <label className="label" htmlFor="m-project">Project (used when no task / bug is chosen)</label>
+          <select id="m-project" name="projectId" className="input" defaultValue={projects[0]?.id}>
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </div>
+      )}
       {defaultBugId ? (
         <input type="hidden" name="bugId" value={defaultBugId} />
       ) : (
         <div>
-          <label className="label" htmlFor="m-bug">Bug (optional)</label>
+          <label className="label" htmlFor="m-bug">Task / bug (optional)</label>
           <select id="m-bug" name="bugId" className="input" defaultValue="">
             <option value="">General project work</option>
-            {bugs.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
+            {bugs.map((b) => <option key={b.id} value={b.id}>{b.kind === "TASK" ? "Task" : "Bug"}: {b.title}</option>)}
           </select>
         </div>
       )}
@@ -311,8 +339,21 @@ export function RateForm({ action, rate, currency }: { action: Action; rate: num
   );
 }
 
-/** Record a payment received. Pass `projects` to let the admin choose which project it is for. */
-export function PaymentForm({ action, today, projects }: { action: Action; today: string; projects?: { id: string; label: string }[] }) {
+/**
+ * Record a payment received. Pass `projects` to let the admin choose which project it is for.
+ * "Work from / to" marks those work days paid; saving opens the invoice.
+ */
+export function PaymentForm({
+  action,
+  today,
+  projects,
+  defaults,
+}: {
+  action: Action;
+  today: string;
+  projects?: { id: string; label: string }[];
+  defaults?: { amount?: string; from?: string; to?: string; note?: string };
+}) {
   const { state, run, pending, key } = useForm(action);
   return (
     <form action={run} className="grid gap-4" key={key}>
@@ -328,7 +369,7 @@ export function PaymentForm({ action, today, projects }: { action: Action; today
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="label" htmlFor="pay-amount">Amount received</label>
-          <input id="pay-amount" name="amount" inputMode="decimal" className="input" required placeholder="e.g. 14400" />
+          <input id="pay-amount" name="amount" inputMode="decimal" className="input" required placeholder="e.g. 14400" defaultValue={defaults?.amount} />
         </div>
         <div>
           <label className="label" htmlFor="pay-date">Date</label>
@@ -349,10 +390,96 @@ export function PaymentForm({ action, today, projects }: { action: Action; today
       </div>
       <div>
         <label className="label" htmlFor="pay-note">What it is for (optional)</label>
-        <input id="pay-note" name="note" className="input" placeholder="e.g. Phase 1 advance (30%)" />
+        <input id="pay-note" name="note" className="input" placeholder="e.g. Phase 1 advance (30%)" defaultValue={defaults?.note} />
+      </div>
+      <fieldset className="grid gap-2 rounded-xl border border-white/10 p-3">
+        <legend className="px-1 text-sm text-mist">Pays for work done (optional)</legend>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="label" htmlFor="pay-from">From</label>
+            <input id="pay-from" name="coversFrom" type="date" className="input" max={today} defaultValue={defaults?.from} />
+          </div>
+          <div>
+            <label className="label" htmlFor="pay-to">To</label>
+            <input id="pay-to" name="coversTo" type="date" className="input" max={today} defaultValue={defaults?.to} />
+          </div>
+        </div>
+        <p className="text-xs text-mist/70">Work days in this range are marked paid and listed on the invoice.</p>
+      </fieldset>
+      <Result state={state} />
+      <button className="btn-gold" disabled={pending}>{pending ? "Saving…" : "Record payment & make invoice"}</button>
+    </form>
+  );
+}
+
+/** Admin: give a task to a staff member. Pass `projects` when the project isn't fixed by the page. */
+export function TaskForm({
+  action,
+  staff,
+  projects,
+  defaultAssignee,
+}: {
+  action: Action;
+  staff: { id: string; name: string }[];
+  projects?: { id: string; label: string }[];
+  defaultAssignee?: string;
+}) {
+  const { state, run, pending, key } = useForm(action);
+  return (
+    <form action={run} className="grid gap-4" key={key}>
+      {projects && (
+        <div>
+          <label className="label" htmlFor="t-project">Project</label>
+          <select id="t-project" name="projectId" className="input" required defaultValue="">
+            <option value="" disabled>Choose a project</option>
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
+        </div>
+      )}
+      <div>
+        <label className="label" htmlFor="t-title">Task</label>
+        <input id="t-title" name="title" className="input" required minLength={3} placeholder="e.g. Build the login page" />
+      </div>
+      <div>
+        <label className="label" htmlFor="t-desc">Details (optional)</label>
+        <textarea id="t-desc" name="description" rows={3} className="input resize-y" />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="label" htmlFor="t-assignee">Assign to</label>
+          <select id="t-assignee" name="assignedToId" className="input" defaultValue={defaultAssignee ?? ""}>
+            <option value="">Not assigned</option>
+            {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor="t-pri">Priority</label>
+          <select id="t-pri" name="priority" className="input" defaultValue="MEDIUM">
+            {PRIORITIES.map((p) => <option key={p} value={p}>{p.charAt(0) + p.slice(1).toLowerCase()}</option>)}
+          </select>
+        </div>
       </div>
       <Result state={state} />
-      <button className="btn-gold" disabled={pending}>{pending ? "Saving…" : "Record payment"}</button>
+      <button className="btn-gold" disabled={pending}>{pending ? "Creating…" : "Create task"}</button>
+    </form>
+  );
+}
+
+/** One-select form: add a staff member to a project (or a project to a staff member). */
+export function PickForm({ action, name, label, options, submit }: { action: Action; name: string; label: string; options: { id: string; label: string }[]; submit: string }) {
+  const { state, run, pending, key } = useForm(action);
+  if (!options.length) return null;
+  return (
+    <form action={run} className="grid gap-2" key={key}>
+      <label className="label !mb-0" htmlFor={`pick-${name}`}>{label}</label>
+      <div className="flex gap-2">
+        <select id={`pick-${name}`} name={name} className="input" required defaultValue="">
+          <option value="" disabled>Choose…</option>
+          {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+        <button className="btn-ghost !px-4 whitespace-nowrap" disabled={pending}>{pending ? "…" : submit}</button>
+      </div>
+      <Result state={state} />
     </form>
   );
 }

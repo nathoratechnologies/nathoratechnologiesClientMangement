@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { entryMs, groupHours, listBugs, listEntries, listRunning, type TimeEntry, requestTime } from "@/lib/portal";
+import { entryMs, groupHours, listBugs, listEntries, listRunning, requestTime } from "@/lib/portal";
 import { requireUser } from "@/lib/auth";
 import { OPEN_BUG_STATUSES, fmtDuration } from "@/lib/portal-config";
 import { PageTitle } from "@/components/dash/ui";
@@ -8,26 +8,7 @@ import { TimeTable } from "@/components/dash/TimeTable";
 import { LiveClock, LiveTotal } from "@/components/dash/Live";
 import { StopTimerForm } from "@/components/dash/TimerControl";
 import { TimerStartForm } from "@/components/dash/PortalForms";
-
-/** Start of today / this week (Mon) / this month, in India time. */
-function periodStarts(now: number) {
-  const today = new Date(now).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  const day = new Date(`${today}T00:00:00+05:30`).getTime();
-  const weekday = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7; // Mon = 0
-  return {
-    day,
-    week: day - weekday * 86_400_000,
-    month: new Date(`${today.slice(0, 7)}-01T00:00:00+05:30`).getTime(),
-  };
-}
-
-/** Time inside [from, now], clipping entries that started earlier. */
-function msSince(list: TimeEntry[], from: number, now: number) {
-  return list.reduce((s, e) => {
-    const end = e.endedAt ? e.endedAt.getTime() : now;
-    return s + Math.max(0, end - Math.max(from, e.startedAt.getTime()));
-  }, 0);
-}
+import { msSince, periodStarts } from "@/lib/periods";
 
 export default async function TimePage() {
   const user = await requireUser(["ADMIN", "STAFF"]);
@@ -60,7 +41,7 @@ export default async function TimePage() {
 
   return (
     <>
-      <PageTitle title={isAdmin ? "Time tracking" : "My time"} sub={isAdmin ? "Who is working now, and hours per staff member and project" : "Start a timer on a bug assigned to you; your hours add up here"} />
+      <PageTitle title={isAdmin ? "Time tracking" : "My time"} sub={isAdmin ? "Who is working now, and hours per staff member and project" : "Start a timer on a task or bug assigned to you; your hours add up here"} />
 
       {/* Your own running timer */}
       {myRunning && (
@@ -94,7 +75,7 @@ export default async function TimePage() {
 
       {!isAdmin && (
         <section className="mb-10">
-          <h2 className="font-display mb-4 text-lg font-semibold">My open bugs</h2>
+          <h2 className="font-display mb-4 text-lg font-semibold">My open tasks &amp; bugs</h2>
           {openBugs.length ? (
             <ul className="card divide-y divide-white/5 overflow-hidden">
               {openBugs.map((b) => {
@@ -105,7 +86,7 @@ export default async function TimePage() {
                       <p className="truncate font-semibold">{b.title}</p>
                       <p className="truncate text-sm text-mist">{b.projectName}</p>
                     </Link>
-                    <BugStatusBadge status={b.status} />
+                    <BugStatusBadge status={b.status} kind={b.kind} />
                     {active ? (
                       <StopTimerForm entryId={myRunning!.id} admin={false} compact />
                     ) : (
@@ -116,7 +97,7 @@ export default async function TimePage() {
               })}
             </ul>
           ) : (
-            <div className="card p-8 text-center text-sm text-mist">No open bugs assigned to you.</div>
+            <div className="card p-8 text-center text-sm text-mist">Nothing open is assigned to you.</div>
           )}
         </section>
       )}
@@ -164,7 +145,7 @@ export default async function TimePage() {
               <tbody className="divide-y divide-white/5 tabular-nums">
                 {staffRows.map((r) => (
                   <tr key={r.key}>
-                    <td className="px-4 py-3">{r.label}</td>
+                    <td className="px-4 py-3"><Link href={`/dashboard/staff/${r.key}`} className="hover:text-gold-300 hover:underline">{r.label}</Link></td>
                     <td className="px-4 py-3 text-right">{fmtDuration(r.today)}</td>
                     <td className="px-4 py-3 text-right">{fmtDuration(r.week)}</td>
                     <td className="px-4 py-3 text-right">{fmtDuration(r.month)}</td>

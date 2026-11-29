@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Download, Eye, FileText, IndianRupee, Trash2 } from "lucide-react";
 import type { Payment, ProjectFile } from "@/lib/portal";
 import { deleteFile, deletePayment } from "@/lib/portal-actions";
-import { FILE_CATEGORY_LABEL, PAYMENT_METHOD_LABEL, fmtMoney } from "@/lib/portal-config";
+import { FILE_CATEGORY_LABEL, PAYMENT_METHOD_LABEL, fmtMoney, invoiceNoOf } from "@/lib/portal-config";
 import { Badge } from "./portal-ui";
 import { ConfirmButton } from "./Live";
 import { timeAgo } from "./ui";
@@ -23,7 +23,10 @@ export function PaymentList({ items, showProject, canDelete }: { items: Payment[
             <IndianRupee size={16} aria-hidden="true" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="font-semibold tabular-nums">{fmtMoney(p.amount, p.currency)}</p>
+            <p className="font-semibold tabular-nums">
+              {fmtMoney(p.amount, p.currency)}{" "}
+              <Link href={`/dashboard/payments/${p.id}`} className="ml-1 text-xs font-normal text-gold-300 hover:underline">Invoice {invoiceNoOf(p)}</Link>
+            </p>
             <p className="truncate text-xs text-mist">
               {fmtDay(p.paidOn)} · {PAYMENT_METHOD_LABEL[p.method] ?? p.method}
               {p.reference ? ` · Ref ${p.reference}` : ""}

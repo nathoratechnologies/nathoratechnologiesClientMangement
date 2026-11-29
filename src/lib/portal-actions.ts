@@ -8,10 +8,10 @@ import * as db from "./db";
 import * as portal from "./portal";
 import { requireUser, canAccessBug, ownsProject, type CurrentUser } from "./auth";
 import { notifyAdmin, sendText, whatsAppConfigured } from "./whatsapp";
-import { buildDayBill, dayOf } from "./bill";
+import { buildDayBill, buildInvoice, buildRangeBill, dayOf, isDay, ledgerOf, inRange } from "./bill";
 import {
   BUG_STATUSES,
-  BUG_STATUS_LABEL,
+  statusLabels,
   CURRENCIES,
   PAYMENT_METHODS,
   PAYMENT_METHOD_LABEL,
@@ -22,6 +22,7 @@ import {
   fmtMoney,
 } from "./portal-config";
 import type { FormState } from "./actions";
+import { site } from "./site";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const refresh = () => revalidatePath("/dashboard", "layout");
@@ -138,11 +139,74 @@ export async function deleteProject(id: string) {
   redirect(p ? `/dashboard/clients/${p.clientId}` : "/dashboard/projects");
 }
 
-/** Staff can post updates on projects where they have an assigned bug. */
+/** Staff can post updates on projects they are on the team of, or have a task / bug assigned on. */
 async function canWorkOnProject(user: CurrentUser, projectId: string) {
   if (user.role === "ADMIN") return true;
   if (user.role !== "STAFF") return false;
-  return (await portal.listBugs({ assignedToId: user.id })).some((b) => b.projectId === projectId);
+  const p = await portal.getProject(projectId);
+  return !!p && (await portal.canViewProject(user, p));
+}
+
+/* ---------- Project team & tasks (admin) ---------- */
+
+async function staffMember(id: string) {
+  const u = id ? await db.getUserById(id) : null;
+  return u && u.active && u.role !== "USER" ? u : null;
+}
+
+/** Put a staff member on a project, so they can see it and log time on it. */
+export async function addToTeam(projectId: string, _: FormState, f: FormData): Promise<FormState> {
+  await requireUser(["ADMIN"]);
+  const p = await portal.getProject(projectId || str(f, "projectId"));
+  if (!p) return { error: "Choose a project" };
+  const s = await staffMember(str(f, "userId"));
+  if (!s) return { error: "Choose a staff member" };
+  if (p.team[s.id]) return { error: `${s.name} is already on ${p.name}` };
+  await portal.setProjectTeam(p.id, s.id, s.name);
+  refresh();
+  return { ok: true, message: `${s.name} added to ${p.name}` };
+}
+
+export async function removeFromTeam(projectId: string, userId: string) {
+  await requireUser(["ADMIN"]);
+  await portal.setProjectTeam(projectId, userId, null);
+  refresh();
+}
+
+const taskSchema = z.object({
+  title: z.string().min(3, "Give the task a short title"),
+  description: z.string().max(6000),
+  priority: z.enum(PRIORITIES),
+});
+
+/** Admin gives a task to a staff member. The project comes from the bound id or a "projectId" field. */
+export async function createTask(boundProjectId: string | null, _: FormState, f: FormData): Promise<FormState> {
+  const me = await requireUser(["ADMIN"]);
+  const p = await portal.getProject(boundProjectId ?? str(f, "projectId"));
+  if (!p) return { error: "Choose the project for this task" };
+  const parsed = taskSchema.safeParse({ title: str(f, "title"), description: str(f, "description"), priority: str(f, "priority") || "MEDIUM" });
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const assignee = await staffMember(str(f, "assignedToId"));
+  const task = await portal.createTask({
+    ...parsed.data,
+    title: parsed.data.title.slice(0, 200),
+    projectId: p.id,
+    projectName: p.name,
+    clientId: p.clientId,
+    assignedToId: assignee?.id ?? null,
+    assignedToName: assignee?.name ?? null,
+    reportedById: me.id,
+    reportedByName: me.name,
+  });
+  await portal.addBugNote(task.id, { system: true, body: `Task created by ${me.name}${assignee ? ` · Assigned to ${assignee.name}` : ""}` });
+  if (assignee) {
+    if (!p.team[assignee.id]) await portal.setProjectTeam(p.id, assignee.id, assignee.name);
+    if (assignee.phone && assignee.id !== me.id && whatsAppConfigured()) {
+      await sendText(assignee.phone, `New task for you on ${p.name}:\n[${task.priority}] ${task.title}\n\n${task.description.slice(0, 500)}\n\n${site.url}/dashboard/bugs/${task.id}`, "MANUAL");
+    }
+  }
+  refresh();
+  return { ok: true, message: `Task “${task.title}” created${assignee ? ` for ${assignee.name}` : ""}` };
 }
 
 export async function postUpdate(projectId: string, _: FormState, f: FormData): Promise<FormState> {
@@ -214,6 +278,10 @@ export async function updateBug(id: string, f: FormData) {
       data.assignedToId = staff && staff.role !== "USER" ? staff.id : null;
       data.assignedToName = staff && staff.role !== "USER" ? staff.name : null;
       notes.push(data.assignedToName ? `Assigned to ${data.assignedToName}` : "Unassigned");
+      if (staff && data.assignedToId) {
+        const p = await portal.getProject(b.projectId);
+        if (p && !p.team[staff.id]) await portal.setProjectTeam(p.id, staff.id, staff.name);
+      }
     }
   }
   if (me.role === "ADMIN") {
@@ -228,13 +296,13 @@ export async function updateBug(id: string, f: FormData) {
   if (status === "REPORTED" && data.assignedToId) status = "ASSIGNED";
   if ((BUG_STATUSES as readonly string[]).includes(status) && status !== b.status) {
     data.status = status;
-    notes.push(`Status: ${BUG_STATUS_LABEL[status]}`);
+    notes.push(`Status: ${statusLabels(b.kind)[status]}`);
   }
   if (!Object.keys(data).length) return;
 
   await portal.updateBug(id, data);
   await portal.addBugNote(id, { system: true, body: `${notes.join(" · ")} by ${me.name}` });
-  if (data.status === "FIXED") {
+  if (data.status === "FIXED" && b.kind === "BUG") {
     await portal.addUpdate(b.projectId, { kind: "FIX", title: `Fixed: ${b.title}`, body: "", authorName: me.name });
   }
   refresh();
@@ -254,7 +322,7 @@ export async function deleteBug(id: string) {
   const b = await portal.getBug(id);
   await portal.deleteBug(id);
   refresh();
-  redirect(b ? `/dashboard/projects/${b.projectId}` : "/dashboard/bugs");
+  redirect(b?.kind === "TASK" ? "/dashboard/tasks" : b ? `/dashboard/projects/${b.projectId}` : "/dashboard/bugs");
 }
 
 /* ---------- Time tracking ---------- */
@@ -271,20 +339,27 @@ const atIST = (date: string, time: string) => new Date(`${date}T${time}:00${IST}
  */
 async function timeTarget(me: CurrentUser, projectId: string, bugId: string | null) {
   const bug = bugId ? await portal.getBug(bugId) : null;
-  if (bugId && !bug) return { error: "That bug no longer exists" } as const;
-  if (bug && me.role === "STAFF" && bug.assignedToId !== me.id) return { error: "This bug is assigned to someone else" } as const;
+  if (bugId && !bug) return { error: "That task / bug no longer exists" } as const;
+  if (bug && me.role === "STAFF" && bug.assignedToId !== me.id) return { error: `This ${bug.kind === "TASK" ? "task" : "bug"} is assigned to someone else` } as const;
   const project = await portal.getProject(bug ? bug.projectId : projectId);
   if (!project) return { error: "Project not found" } as const;
   if (!(await portal.canViewProject(me, project))) return { error: "You don't have access to this project" } as const;
   return { project, bug } as const;
 }
 
-/** Start the current user's timer. Optional `startAt` (HH:MM, today) back-dates it for "I forgot to press start". */
+/**
+ * Start a timer. Optional `startAt` (HH:MM, today) back-dates it for "I forgot to press start".
+ * The admin can pass `userId` to start it for a staff member who forgot.
+ */
 export async function startTimer(_: FormState, f: FormData): Promise<FormState> {
   const me = await requireUser();
   if (me.role === "USER") return { error: "Only the Nathora team can track time" };
   const t = await timeTarget(me, str(f, "projectId"), str(f, "bugId") || null);
   if ("error" in t) return { error: t.error };
+  const forId = me.role === "ADMIN" ? str(f, "userId") : "";
+  const person = forId && forId !== me.id ? await staffMember(forId) : { id: me.id, name: me.name };
+  if (!person) return { error: "Choose an active staff member" };
+  const you = person.id === me.id ? "Your" : `${person.name}'s`;
 
   let startedAt: Date | undefined;
   const startAt = str(f, "startAt");
@@ -293,28 +368,29 @@ export async function startTimer(_: FormState, f: FormData): Promise<FormState> 
     const now = Date.now();
     if (Number.isNaN(startedAt.getTime())) return { error: "Enter a valid start time" };
     if (startedAt.getTime() > now + 60_000) return { error: `${startAt} is later than now. Pick a time that has already passed today.` };
-    const mine = await portal.listEntries({ userId: me.id });
+    const mine = await portal.listEntries({ userId: person.id });
     const running = mine.find((e) => !e.endedAt);
     if (running && running.startedAt > startedAt) {
-      return { error: `Your timer on "${running.bugTitle ?? running.projectName}" has been running since ${clock(running.startedAt)}. Stop it first, or pick a start time after that.` };
+      return { error: `${you} timer on "${running.bugTitle ?? running.projectName}" has been running since ${clock(running.startedAt)}. Stop it first, or pick a start time after that.` };
     }
     // Never let a back-dated timer cover time that is already logged (it would be billed twice).
     const clash = mine.filter((e) => e.endedAt && e.endedAt > startedAt!).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime())[0];
     if (clash) {
-      return { error: `You already logged ${clock(clash.startedAt)}–${clock(clash.endedAt!)} on "${clash.bugTitle ?? clash.projectName}". Pick a start time after ${clock(clash.endedAt!)}.` };
+      return { error: `${person.id === me.id ? "You" : person.name} already logged ${clock(clash.startedAt)}–${clock(clash.endedAt!)} on "${clash.bugTitle ?? clash.projectName}". Pick a start time after ${clock(clash.endedAt!)}.` };
     }
   }
 
-  await portal.startTimer(me, t.project, t.bug, str(f, "note").slice(0, 300), startedAt);
+  await portal.startTimer(person, t.project, t.bug, str(f, "note").slice(0, 300), startedAt);
   const since = startedAt ? ` (from ${clock(startedAt)})` : "";
+  const by = person.id === me.id ? "" : `, started by ${me.name}`;
   if (t.bug && (t.bug.status === "REPORTED" || t.bug.status === "ASSIGNED")) {
     await portal.updateBug(t.bug.id, { status: "DEVELOPING" });
-    await portal.addBugNote(t.bug.id, { system: true, body: `${me.name} started working${since} · Status: ${BUG_STATUS_LABEL.DEVELOPING}` });
+    await portal.addBugNote(t.bug.id, { system: true, body: `${person.name} started working${since}${by} · Status: ${statusLabels(t.bug.kind).DEVELOPING}` });
   } else if (t.bug) {
-    await portal.addBugNote(t.bug.id, { system: true, body: `${me.name} started working${since}` });
+    await portal.addBugNote(t.bug.id, { system: true, body: `${person.name} started working${since}${by}` });
   }
   refresh();
-  return { ok: true, message: "Timer started" };
+  return { ok: true, message: person.id === me.id ? "Timer started" : `Timer started for ${person.name}` };
 }
 
 /**
@@ -347,9 +423,62 @@ export async function sendDayBill(projectId: string, day: string, _: FormState):
   if (!bill.sessions.length) return { error: "No finished work on this day to bill." };
   const log = await sendText(bill.phone, bill.text, "BILL");
   if (log.status !== "SENT") return { error: `WhatsApp did not accept the message: ${log.detail ?? log.status}` };
+  await portal.markDaysSent(project, [day]);
   await portal.addUpdate(projectId, { kind: "NOTE", title: `Work report sent on WhatsApp (${day})`, body: "", authorName: me.name });
   refresh();
   return { ok: true, message: `Bill sent to ${bill.clientName} on WhatsApp` };
+}
+
+/** Send the From–To statement to the client through the WhatsApp Cloud API. */
+export async function sendRangeBill(projectId: string, from: string, to: string, _: FormState): Promise<FormState> {
+  const me = await requireUser(["ADMIN"]);
+  const project = await portal.getProject(projectId);
+  if (!project) return { error: "Project not found" };
+  if (!whatsAppConfigured()) return { error: "WhatsApp API keys are not set up yet. Use “Open in WhatsApp” instead." };
+  const bill = await buildRangeBill(project, from, to);
+  if (!bill.phone) return { error: "This client has no WhatsApp number saved. Add it under Clients › details." };
+  if (!bill.days.length) return { error: "No finished work in this period to bill." };
+  const log = await sendText(bill.phone, bill.text, "BILL");
+  if (log.status !== "SENT") return { error: `WhatsApp did not accept the message: ${log.detail ?? log.status}` };
+  await portal.markDaysSent(project, bill.days.map((d) => d.day));
+  await portal.addUpdate(projectId, { kind: "NOTE", title: `Work statement sent on WhatsApp (${from} to ${to})`, body: "", authorName: me.name });
+  refresh();
+  return { ok: true, message: `Statement sent to ${bill.clientName} on WhatsApp` };
+}
+
+/** Send a payment's invoice to the client through the WhatsApp Cloud API. */
+export async function sendInvoice(paymentId: string, _: FormState): Promise<FormState> {
+  await requireUser(["ADMIN"]);
+  const payment = await portal.getPayment(paymentId);
+  const project = payment ? await portal.getProject(payment.projectId) : null;
+  if (!payment || !project) return { error: "Payment not found" };
+  if (!whatsAppConfigured()) return { error: "WhatsApp API keys are not set up yet. Use “Open in WhatsApp” instead." };
+  const inv = await buildInvoice(project, payment);
+  if (!inv.phone) return { error: "This client has no WhatsApp number saved. Add it under Clients › details." };
+  const log = await sendText(inv.phone, inv.text, "BILL");
+  if (log.status !== "SENT") return { error: `WhatsApp did not accept the message: ${log.detail ?? log.status}` };
+  return { ok: true, message: `Invoice ${inv.invoiceNo} sent to ${inv.clientName} on WhatsApp` };
+}
+
+/* ---------- Day-wise paid / not paid ---------- */
+
+/** Toggle one day's bill between paid and not paid. */
+export async function setDayPaid(projectId: string, day: string, paid: boolean) {
+  await requireUser(["ADMIN"]);
+  const project = await portal.getProject(projectId);
+  if (!project || !isDay(day)) return;
+  await portal.setDaysPaid(project, [day], paid);
+  refresh();
+}
+
+/** Mark every work day from `from` to `to` paid (or not paid). */
+export async function setRangePaid(projectId: string, from: string, to: string, paid: boolean) {
+  await requireUser(["ADMIN"]);
+  const project = await portal.getProject(projectId);
+  if (!project || !isDay(from) || !isDay(to)) return;
+  const days = ledgerOf(project, await portal.listEntries({ projectId }), new Map()).map((d) => d.day).filter((d) => inRange(d, from, to));
+  if (days.length) await portal.setDaysPaid(project, days, paid);
+  refresh();
 }
 
 /**
@@ -359,9 +488,10 @@ export async function sendDayBill(projectId: string, day: string, _: FormState):
 export async function addManualTime(projectId: string, _: FormState, f: FormData): Promise<FormState> {
   const me = await requireUser();
   if (me.role === "USER") return { error: "Only the Nathora team can log time" };
-  const t = await timeTarget(me, projectId, str(f, "bugId") || null);
+  // Bound project, or (staff page) the chosen project / the project of the chosen task.
+  const t = await timeTarget(me, projectId || str(f, "projectId"), str(f, "bugId") || null);
   if ("error" in t) return { error: t.error };
-  if (t.bug && t.bug.projectId !== projectId) return { error: "That bug belongs to another project" };
+  if (t.bug && projectId && t.bug.projectId !== projectId) return { error: "That task / bug belongs to another project" };
 
   // Staff always log their own time; admin can log it for anyone on the team.
   const person = me.role === "ADMIN" && str(f, "userId") ? await db.getUserById(str(f, "userId")) : await db.getUserById(me.id);
@@ -392,11 +522,12 @@ export async function addManualTime(projectId: string, _: FormState, f: FormData
   }
 
   await portal.addManualEntry({
-    projectId,
+    projectId: t.project.id,
     projectName: t.project.name,
     clientId: t.project.clientId,
     bugId: t.bug?.id ?? null,
     bugTitle: t.bug?.title ?? null,
+    bugKind: t.bug?.kind ?? null,
     userId: person.id,
     userName: person.name,
     note: str(f, "note").slice(0, 300),
@@ -447,7 +578,18 @@ export async function addPayment(boundProjectId: string | null, _: FormState, f:
 
   const method = (PAYMENT_METHODS as readonly string[]).includes(str(f, "method")) ? str(f, "method") : "OTHER";
   const note = str(f, "note").slice(0, 300);
-  await portal.addPayment({
+
+  // Optional: the work days this payment settles. Those days are marked paid.
+  let coversFrom: string | null = str(f, "coversFrom") || null;
+  let coversTo: string | null = str(f, "coversTo") || null;
+  if (coversFrom || coversTo) {
+    coversFrom ??= coversTo;
+    coversTo ??= coversFrom;
+    if (!isDay(coversFrom) || !isDay(coversTo)) return { error: "Enter valid “work from / to” dates, or leave both empty" };
+    if (coversFrom > coversTo) [coversFrom, coversTo] = [coversTo, coversFrom];
+  }
+
+  const { id: paymentId } = await portal.addPayment({
     projectId: project.id,
     projectName: project.name,
     clientId: project.clientId,
@@ -458,16 +600,23 @@ export async function addPayment(boundProjectId: string | null, _: FormState, f:
     reference: str(f, "reference").slice(0, 120),
     note,
     recordedByName: me.name,
+    coversFrom,
+    coversTo,
   });
+  if (coversFrom && coversTo) {
+    const days = ledgerOf(project, await portal.listEntries({ projectId: project.id }), new Map()).map((d) => d.day).filter((d) => inRange(d, coversFrom!, coversTo!));
+    if (days.length) await portal.setDaysPaid(project, days, true, paymentId);
+  }
   const money = fmtMoney(amount, project.currency);
   await portal.addUpdate(project.id, {
     kind: "NOTE",
     title: `Payment received: ${money}`,
-    body: [`${PAYMENT_METHOD_LABEL[method]} · ${date}`, note].filter(Boolean).join("\n"),
+    body: [`${PAYMENT_METHOD_LABEL[method]} · ${date}`, coversFrom ? `Work ${coversFrom} to ${coversTo}` : "", note].filter(Boolean).join("\n"),
     authorName: me.name,
   });
   refresh();
-  return { ok: true, message: `${money} recorded for ${project.name}. ${project.clientName} can see it now.` };
+  // The invoice is ready: open it so it can be sent on WhatsApp straight away.
+  redirect(`/dashboard/payments/${paymentId}?new=1`);
 }
 
 export async function deletePayment(paymentId: string) {
@@ -543,4 +692,10 @@ export async function updateRate(projectId: string, _: FormState, f: FormData): 
   }
   refresh();
   return { ok: true, message: "Rate saved. All amounts are updated." };
+}
+
+/** From a staff member's page: put them on the chosen project. */
+export async function addStaffToProject(userId: string, state: FormState, f: FormData): Promise<FormState> {
+  f.set("userId", userId);
+  return addToTeam("", state, f);
 }
