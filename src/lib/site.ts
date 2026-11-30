@@ -19,6 +19,18 @@ export const SERVICES = [
 /** Portfolio shown in the "Our work" section. Add a new object here to show another project. */
 export const PROJECTS = [
   {
+    name: "CareerJudge",
+    localName: "careercad.com",
+    type: "Client project · Career assessment platform · Web",
+    description:
+      "A career assessment, profiling and counselling platform built for our client. Candidates take psychometric tests and get career profile reports as PDFs, while psychometricians, counsellors, companies and partners each work from their own role-based dashboard.",
+    features: ["Psychometric tests with 9 scoring modes", "Career profiling & PDF reports", "Counselling, training & Razorpay payments", "13 user roles with their own dashboards"],
+    tech: ["Django", "React", "TypeScript", "PostgreSQL", "Docker"],
+    url: "https://careercad.com",
+    logo: "/projects/careerjudge.png",
+    logoBg: "from-[#2563eb] to-[#1e1b5f]",
+  },
+  {
     name: "Gramaseva",
     localName: "ഗ്രാമസേവ",
     type: "Village services app · Web + Android (PWA)",
@@ -53,18 +65,6 @@ export const PROJECTS = [
     url: "https://kada-billing-upas.web.app",
     logo: "/projects/kada-billing.png",
     logoBg: "from-[#2f8a47] to-[#1d5a2e]",
-  },
-  {
-    name: "CareerJudge",
-    localName: "careercad.com",
-    type: "Client project · Career assessment platform · Web",
-    description:
-      "A career assessment, profiling and counselling platform built for our client. Candidates take psychometric tests and get career profile reports as PDFs, while psychometricians, counsellors, companies and partners each work from their own role-based dashboard.",
-    features: ["Psychometric tests with 9 scoring modes", "Career profiling & PDF reports", "Counselling, training & Razorpay payments", "13 user roles with their own dashboards"],
-    tech: ["Django", "React", "TypeScript", "PostgreSQL", "Docker"],
-    url: "https://careercad.com",
-    logo: "/projects/careerjudge.png",
-    logoBg: "from-[#2563eb] to-[#1e1b5f]",
   },
 ] as const;
 
