@@ -29,9 +29,12 @@ export function Footer({ phone, email }: { phone: string; email: string }) {
           </ul>
         </div>
       </div>
-      <p className="mx-auto mt-12 max-w-7xl px-5 text-sm text-mist/70 sm:px-8">
-        © 2026 Nathora Technologies. All rights reserved.
-      </p>
+      <div className="mx-auto mt-12 flex max-w-7xl flex-col gap-2 px-5 text-sm text-mist/70 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+        <p>© 2026 Nathora Technologies. All rights reserved.</p>
+        <p>
+          <span className="text-gold-400">✓</span> Govt. of India registered MSME · UDYAM-KL-01-0077674
+        </p>
+      </div>
     </footer>
   );
 }
