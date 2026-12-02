@@ -34,7 +34,7 @@ import {
 import { timeAgo } from "@/components/dash/ui";
 import { BugList, Pipeline, ProjectStatusBadge, Stat, Tabs, WorkStatus, WorkingNow } from "@/components/dash/portal-ui";
 import { ManualTimeForm, PaymentForm, PickForm, PostUpdateForm, ProjectForm, RateForm, ReportBugForm, TaskForm } from "@/components/dash/PortalForms";
-import { WorkRow } from "@/components/dash/work-ui";
+import { HoursSummary, WorkRow } from "@/components/dash/work-ui";
 import { DocList, PaymentList } from "@/components/dash/money-ui";
 import { TimerControl } from "@/components/dash/TimerControl";
 import { TimeTable } from "@/components/dash/TimeTable";
@@ -274,6 +274,7 @@ export default async function ProjectDetail({
               <div className="card p-8 text-center text-sm text-mist">No tasks on this project yet.</div>
             )}
             {isAdmin && <p className="text-xs text-mist">Tasks are only visible to your team, not to {project.clientName}. Their hours still count in billing.</p>}
+            {isAdmin && <HoursSummary project={project} entries={entries} tasks={tasks} now={now} />}
             {isAdmin && (
               <details className="card p-6">
                 <summary className="font-display cursor-pointer font-semibold">Add a task list</summary>
@@ -617,7 +618,7 @@ export default async function ProjectDetail({
             </div>
           )}
 
-          <TimeTable entries={billed} now={now} money={showMoney ? { rate: project.hourlyRate, currency: project.currency } : undefined} canDelete={isAdmin} plainTasks={user.role === "USER"} />
+          <TimeTable entries={billed} now={now} money={showMoney ? { rate: project.hourlyRate, currency: project.currency } : undefined} canDelete={isAdmin} plainTasks={user.role === "USER"} tasks={isAdmin ? work.map((b) => ({ id: b.id, title: b.title })) : undefined} />
           {period === "" && allMs > 0 && showMoney && (
             <p className="text-xs text-mist">Amounts use the current project rate. Change it in Settings and every total updates.</p>
           )}

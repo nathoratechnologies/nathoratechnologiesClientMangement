@@ -3,8 +3,8 @@
 import { useActionState } from "react";
 import type { FormState } from "@/lib/actions";
 import { Loader2, Play } from "lucide-react";
-import { adminCreateClient, startTimer } from "@/lib/portal-actions";
-import { CURRENCIES, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PRIORITIES, PROJECT_STATUSES, PROJECT_STATUS_LABEL, UPDATE_KINDS, UPDATE_KIND_LABEL } from "@/lib/portal-config";
+import { addTaskHours, adminCreateClient, startTimer } from "@/lib/portal-actions";
+import { CURRENCIES, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PRIORITIES, PROJECT_STATUSES, PROJECT_STATUS_LABEL, TASK_STATUSES, TASK_STATUS_LABEL, UPDATE_KINDS, UPDATE_KIND_LABEL } from "@/lib/portal-config";
 
 type Action = (state: FormState, f: FormData) => Promise<FormState>;
 
@@ -204,13 +204,29 @@ export function TimerStartForm({ projectId, bugId, compact, forUserId }: { proje
   );
 }
 
+/** Adds the hours worked on a task on one day, for work done without a timer. */
+export function TaskHoursForm({ taskId }: { taskId: string }) {
+  const { state, run, pending, key } = useForm(addTaskHours.bind(null, taskId));
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-gold-300 hover:underline">Add hours</summary>
+      <form action={run} key={key} className="mt-2 flex flex-wrap items-center gap-2">
+        <input type="date" name="date" aria-label="Day worked" required className="input !w-44" />
+        <input type="number" name="hours" aria-label="Hours worked that day" required min="0.25" max="16" step="0.25" placeholder="Hours" className="input !w-28" />
+        <button className="btn-ghost !min-h-10 !px-4 !py-2 text-sm" disabled={pending}>{pending ? "Adding…" : "Add"}</button>
+        <Result state={state} />
+      </form>
+    </details>
+  );
+}
+
 /** Inline editor for a finished time entry (values are in India time). */
-export function EditTimeForm({ action, date, from, to, note, hours }: { action: Action; date: string; from: string; to: string; note: string; hours?: number }) {
+export function EditTimeForm({ action, date, from, to, note, hours, tasks, bugId }: { action: Action; date: string; from: string; to: string; note: string; hours?: number; tasks?: { id: string; title: string }[]; bugId?: string | null }) {
   const { state, run, pending } = useForm(action);
   return (
     <details className="mt-1 print:hidden">
       <summary className="cursor-pointer text-xs text-gold-300 hover:underline">Edit time</summary>
-      <form action={run} className="mt-2 grid max-w-xs gap-2" key={`${date}${from}${to}${note}`}>
+      <form action={run} className="mt-2 grid max-w-xs gap-2" key={`${date}${from}${to}${note}${bugId}`}>
         <input type="date" name="date" aria-label="Date" defaultValue={date} required className="input" />
         {hours !== undefined ? (
           <input type="number" name="hours" aria-label="Hours" defaultValue={hours} min="0.01" max="16" step="0.01" required className="input" />
@@ -219,6 +235,12 @@ export function EditTimeForm({ action, date, from, to, note, hours }: { action: 
             <input type="time" name="from" aria-label="From" defaultValue={from} required className="input" />
             <input type="time" name="to" aria-label="To" defaultValue={to} required className="input" />
           </div>
+        )}
+        {tasks && (
+          <select name="bugId" aria-label="Task" defaultValue={bugId ?? ""} className="input">
+            <option value="">General work (no task)</option>
+            {tasks.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+          </select>
         )}
         <input name="note" aria-label="Note" defaultValue={note} maxLength={300} placeholder="Note" className="input" />
         <Result state={state} />
@@ -483,6 +505,18 @@ export function TaskForm({
           </select>
         </div>
       </div>
+      <div>
+        <label className="label" htmlFor="t-status">Status</label>
+        <select id="t-status" name="status" className="input" defaultValue="">
+          <option value="">Automatic (New / Active)</option>
+          {TASK_STATUSES.map((s) => <option key={s} value={s}>{TASK_STATUS_LABEL[s]}</option>)}
+        </select>
+      </div>
+      <fieldset className="grid grid-cols-2 gap-3">
+        <legend className="mb-2 text-sm text-mist">Already worked on it? (optional, adds to that day&apos;s bill)</legend>
+        <input type="date" name="date" aria-label="Day worked" className="input" />
+        <input type="number" name="hours" aria-label="Hours worked that day" min="0.25" max="16" step="0.25" placeholder="Hours" className="input" />
+      </fieldset>
       <Result state={state} />
       <button className="btn-gold" disabled={pending}>{pending ? "Creating…" : "Create task"}</button>
     </form>

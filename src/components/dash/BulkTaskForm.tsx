@@ -107,7 +107,7 @@ export function BulkTaskForm({
                 <input aria-label="Task" value={r.title} onChange={(e) => set(r.key, { title: e.target.value })} required minLength={3} maxLength={200} className="input sm:col-span-2" placeholder="Task" />
                 <select aria-label="Status" value={r.done ? "1" : ""} onChange={(e) => set(r.key, { done: !!e.target.value })} className="input">
                   <option value="1">Done</option>
-                  <option value="">To do</option>
+                  <option value="">New</option>
                 </select>
                 <div className="flex items-center justify-end gap-1">
                   {r.done && (

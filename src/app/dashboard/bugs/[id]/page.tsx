@@ -5,7 +5,7 @@ import { listUsers } from "@/lib/db";
 import { getBug, getProject, listBugNotes, listEntries, listRunning, totalMs, groupHours, requestTime } from "@/lib/portal";
 import { requireUser, canAccessBug } from "@/lib/auth";
 import { addBugComment, addManualTime, deleteBug, updateBug } from "@/lib/portal-actions";
-import { BUG_PIPELINE, BUG_STATUSES, PRIORITIES, fmtDuration, fmtMoney, statusLabels } from "@/lib/portal-config";
+import { BUG_PIPELINE, PRIORITIES, TASK_PIPELINE, fmtDuration, fmtMoney, statusChoices, statusLabels } from "@/lib/portal-config";
 import { ref, timeAgo } from "@/components/dash/ui";
 import { BugStatusBadge, Pipeline, PriorityBadge, WorkStatus, WorkingNow } from "@/components/dash/portal-ui";
 import { StopTimerForm, TimerControl } from "@/components/dash/TimerControl";
@@ -58,7 +58,7 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
       </div>
 
       <div className="card mb-6 p-6">
-        <Pipeline steps={BUG_PIPELINE} labels={labels} current={bug.status} offLabel={isTask ? "This task was cancelled." : "This bug was closed without a fix."} />
+        <Pipeline steps={isTask ? TASK_PIPELINE : BUG_PIPELINE} labels={labels} current={bug.status} offLabel={isTask ? "This task is closed." : "This bug was closed without a fix."} />
         <p className="mt-5 text-center text-sm text-mist">
           {bug.assignedToName ? (
             <>Assigned to <span className="font-semibold text-white">{bug.assignedToName}</span></>
@@ -154,7 +154,7 @@ export default async function BugDetail({ params }: { params: Promise<{ id: stri
               <div>
                 <label className="label" htmlFor="status">Status</label>
                 <select id="status" name="status" defaultValue={bug.status} className="input">
-                  {BUG_STATUSES.map((s) => <option key={s} value={s}>{labels[s]}</option>)}
+                  {statusChoices(bug.kind, bug.status).map((s) => <option key={s} value={s}>{labels[s]}</option>)}
                 </select>
               </div>
               {isAdmin && (

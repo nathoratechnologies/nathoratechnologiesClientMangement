@@ -10,7 +10,8 @@ import { requireUser, canAccessBug, ownsProject, type CurrentUser } from "./auth
 import { notifyAdmin, sendText, whatsAppConfigured } from "./whatsapp";
 import { buildDayBill, buildInvoice, buildRangeBill, dayOf, isDay, ledgerOf, inRange } from "./bill";
 import {
-  BUG_STATUSES,
+  TASK_STATUSES,
+  statusChoices,
   statusLabels,
   CURRENCIES,
   PAYMENT_METHODS,
@@ -180,6 +181,53 @@ const taskSchema = z.object({
   priority: z.enum(PRIORITIES),
 });
 
+/** Checks hours worked on a day before they are logged (and billed). Blank date and hours mean "nothing to log". */
+async function readHours(person: { id: string; name: string }, projectId: string, date: string, hours: string) {
+  if (!date && !hours) return { log: null } as const;
+  const start = isDay(date) ? atIST(date, "00:00") : new Date(NaN);
+  const ms = Math.round(Number(hours) * 60) * 60_000;
+  if (Number.isNaN(start.getTime())) return { error: "Choose the day of the work" } as const;
+  if (!(ms >= 60_000)) return { error: "Enter the hours worked that day" } as const;
+  const end = new Date(start.getTime() + ms);
+  if (end.getTime() > Date.now()) return { error: "That day has not had that many hours yet" } as const;
+  if ((await portal.listBillDays(projectId)).get(date)?.paid) return { error: "That day is already marked paid. Mark it not paid before adding hours." } as const;
+  const dayMs = (await portal.listEntries({ userId: person.id })).filter((e) => dayOf(e.startedAt) === date).reduce((s, e) => s + portal.entryMs(e), 0);
+  if (dayMs + ms > 16 * 3_600_000) return { error: `${person.name} would have more than 16 hours on that day (${fmtDuration(dayMs)} already logged)` } as const;
+  return { log: { startedAt: start, endedAt: end } } as const;
+}
+
+async function logHours(task: portal.Bug, person: { id: string; name: string }, log: { startedAt: Date; endedAt: Date }, by: string) {
+  await portal.addManualEntry({
+    projectId: task.projectId,
+    projectName: task.projectName,
+    clientId: task.clientId,
+    bugId: task.id,
+    bugTitle: task.title,
+    bugKind: task.kind,
+    userId: person.id,
+    userName: person.name,
+    note: "",
+    ...log,
+    hoursOnly: true,
+  });
+  await portal.addBugNote(task.id, { system: true, body: `${person.name}: ${fmtDuration(portal.entryMs(log))} on ${dayOf(log.startedAt)} added by ${by}` });
+}
+
+/** Admin adds the hours worked on a task on one day, without a timer. */
+export async function addTaskHours(taskId: string, _: FormState, f: FormData): Promise<FormState> {
+  const me = await requireUser(["ADMIN"]);
+  const task = await portal.getBug(taskId);
+  if (!task) return { error: "Task not found" };
+  const person = task.assignedToId ? await staffMember(task.assignedToId) : { id: me.id, name: me.name };
+  if (!person) return { error: "The person this is assigned to is not active" };
+  const r = await readHours(person, task.projectId, str(f, "date"), str(f, "hours"));
+  if ("error" in r) return { error: r.error };
+  if (!r.log) return { error: "Enter the day and the hours" };
+  await logHours(task, person, r.log, me.name);
+  refresh();
+  return { ok: true, message: `Added ${fmtDuration(portal.entryMs(r.log))} for ${person.name}` };
+}
+
 /** Admin gives a task to a staff member. The project comes from the bound id or a "projectId" field. */
 export async function createTask(boundProjectId: string | null, _: FormState, f: FormData): Promise<FormState> {
   const me = await requireUser(["ADMIN"]);
@@ -188,6 +236,10 @@ export async function createTask(boundProjectId: string | null, _: FormState, f:
   const parsed = taskSchema.safeParse({ title: str(f, "title"), description: str(f, "description"), priority: str(f, "priority") || "MEDIUM" });
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const assignee = await staffMember(str(f, "assignedToId"));
+  const person = assignee ?? { id: me.id, name: me.name };
+  const hours = await readHours(person, p.id, str(f, "date"), str(f, "hours"));
+  if ("error" in hours) return { error: hours.error };
+  const status = str(f, "status");
   const task = await portal.createTask({
     ...parsed.data,
     title: parsed.data.title.slice(0, 200),
@@ -198,7 +250,8 @@ export async function createTask(boundProjectId: string | null, _: FormState, f:
     assignedToName: assignee?.name ?? null,
     reportedById: me.id,
     reportedByName: me.name,
-  });
+  }, (TASK_STATUSES as readonly string[]).includes(status) ? status : undefined);
+  if (hours.log) await logHours(task, person, hours.log, me.name);
   await portal.addBugNote(task.id, { system: true, body: `Task created by ${me.name}${assignee ? ` · Assigned to ${assignee.name}` : ""}` });
   if (assignee) {
     if (!p.team[assignee.id]) await portal.setProjectTeam(p.id, assignee.id, assignee.name);
@@ -358,8 +411,8 @@ export async function updateBug(id: string, f: FormData) {
   }
   let status = str(f, "status") || b.status;
   // Assigning someone while the bug is still "Reported" moves it to "Assigned".
-  if (status === "REPORTED" && data.assignedToId) status = "ASSIGNED";
-  if ((BUG_STATUSES as readonly string[]).includes(status) && status !== b.status) {
+  if (b.status === "REPORTED" && status === "REPORTED" && data.assignedToId) status = "ASSIGNED";
+  if (statusChoices(b.kind).includes(status) && status !== b.status) {
     data.status = status;
     notes.push(`Status: ${statusLabels(b.kind)[status]}`);
   }
@@ -641,7 +694,15 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
     return { error: `Overlaps ${clock(clash.startedAt)}–${clash.endedAt ? clock(clash.endedAt) : "now"} on "${clash.bugTitle ?? clash.projectName}"` };
   }
 
-  await portal.updateEntry(entryId, { startedAt: start, endedAt: end, note: str(f, "note").slice(0, 300) });
+  // Moving time to another task (or to general work) keeps the hours; only where they belong changes.
+  let link: Partial<Pick<portal.TimeEntry, "bugId" | "bugTitle" | "bugKind">> = {};
+  if (f.has("bugId") && str(f, "bugId") !== (e.bugId ?? "")) {
+    const to = str(f, "bugId") ? await portal.getBug(str(f, "bugId")) : null;
+    if (str(f, "bugId") && to?.projectId !== e.projectId) return { error: "Choose a task on the same project" };
+    link = { bugId: to?.id ?? null, bugTitle: to?.title ?? null, bugKind: to?.kind ?? null };
+    if (to) await portal.addBugNote(to.id, { system: true, body: `${fmtDuration(ms)} by ${e.userName} on ${date} moved here by ${me.name}` });
+  }
+  await portal.updateEntry(entryId, { startedAt: start, endedAt: end, note: str(f, "note").slice(0, 300), ...link });
   if (e.bugId && (await portal.getBug(e.bugId))) {
     await portal.addBugNote(e.bugId, {
       system: true,

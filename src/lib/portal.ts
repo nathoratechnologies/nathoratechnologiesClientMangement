@@ -229,9 +229,9 @@ export async function createBug(b: Omit<Bug, "id" | "kind" | "createdAt" | "upda
 }
 
 /** A task the admin gives to a staff member (status "Assigned" when someone is chosen, else "To do"). */
-export async function createTask(t: Omit<Bug, "id" | "kind" | "createdAt" | "updatedAt" | "status" | "workingNow">) {
+export async function createTask(t: Omit<Bug, "id" | "kind" | "createdAt" | "updatedAt" | "status" | "workingNow">, status?: string) {
   const now = new Date();
-  const ref = await bugs().add({ ...t, kind: "TASK", status: t.assignedToId ? "ASSIGNED" : "REPORTED", workingNow: {}, createdAt: now, updatedAt: now });
+  const ref = await bugs().add({ ...t, kind: "TASK", status: status ?? (t.assignedToId ? "ASSIGNED" : "REPORTED"), workingNow: {}, createdAt: now, updatedAt: now });
   await projects().doc(t.projectId).update({ updatedAt: now });
   return (await getBug(ref.id))!;
 }
@@ -370,7 +370,7 @@ export async function addTasksWithHours(project: Project, person: { id: string; 
         title: t.title,
         description: "",
         priority: "MEDIUM",
-        status: t.done ? "FIXED" : "ASSIGNED",
+        status: t.done ? "FIXED" : "REPORTED",
         projectId: project.id,
         projectName: project.name,
         clientId: project.clientId,
@@ -412,7 +412,7 @@ export async function addTasksWithHours(project: Project, person: { id: string; 
   await batch.commit();
 }
 
-export async function updateEntry(entryId: string, data: Pick<TimeEntry, "startedAt" | "endedAt" | "note">) {
+export async function updateEntry(entryId: string, data: Pick<TimeEntry, "startedAt" | "endedAt" | "note"> & Partial<Pick<TimeEntry, "bugId" | "bugTitle" | "bugKind">>) {
   await entries().doc(entryId).update(data);
 }
 

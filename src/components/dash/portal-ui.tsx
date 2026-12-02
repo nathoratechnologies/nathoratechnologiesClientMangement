@@ -30,6 +30,9 @@ const BUG_TONE: Record<string, Tone> = {
   DEVELOPING: "sky",
   PROCESSING: "violet",
   DEPLOYING: "orange",
+  IN_PROGRESS: "sky",
+  DEMO: "orange",
+  LIVE: "green",
   FIXED: "green",
   CLOSED: "muted",
 };

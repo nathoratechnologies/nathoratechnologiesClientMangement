@@ -86,6 +86,17 @@ export function ConfirmButton({ children, className, message }: { children: Reac
   );
 }
 
+/** Status dropdown that saves as soon as a status is chosen. */
+export function StatusSelect({ action, value, options, label }: { action: (f: FormData) => Promise<void>; value: string; options: { value: string; label: string }[]; label: string }) {
+  return (
+    <form action={action} key={value}>
+      <select name="status" aria-label={label} defaultValue={value} onChange={(e) => e.currentTarget.form?.requestSubmit()} className="input !min-h-9 !w-auto !py-1.5 text-sm">
+        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </form>
+  );
+}
+
 export function PrintButton({ label = "Print / Save PDF" }: { label?: string }) {
   return (
     <button type="button" onClick={() => window.print()} className="btn-ghost !min-h-10 !px-4 !py-2 text-sm print:hidden">

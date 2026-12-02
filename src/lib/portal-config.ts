@@ -30,20 +30,31 @@ export const BUG_STATUS_LABEL: Record<string, string> = {
 };
 
 export const BUG_PIPELINE = ["REPORTED", "ASSIGNED", "DEVELOPING", "PROCESSING", "DEPLOYING", "FIXED"] as const;
-export const OPEN_BUG_STATUSES: readonly string[] = ["REPORTED", "ASSIGNED", "DEVELOPING", "PROCESSING", "DEPLOYING"];
+/** Open work, bugs and tasks alike (IN_PROGRESS, DEMO and LIVE are used by tasks only). */
+export const OPEN_BUG_STATUSES: readonly string[] = ["REPORTED", "ASSIGNED", "DEVELOPING", "IN_PROGRESS", "PROCESSING", "DEPLOYING", "DEMO", "LIVE"];
 
 /**
  * Tasks are work items the admin gives to staff. They live with bugs (kind "TASK")
- * and share the same statuses, shown with task wording.
+ * and have their own wording, plus the steps In progress, Demo and Live.
  */
+export const TASK_STATUSES = ["REPORTED", "ASSIGNED", "DEVELOPING", "IN_PROGRESS", "PROCESSING", "DEMO", "LIVE", "FIXED", "CLOSED"] as const;
+export const TASK_PIPELINE = ["REPORTED", "ASSIGNED", "DEVELOPING", "IN_PROGRESS", "PROCESSING", "DEMO", "LIVE", "FIXED"] as const;
 export const TASK_STATUS_LABEL: Record<string, string> = {
-  REPORTED: "To do",
-  ASSIGNED: "Assigned",
-  DEVELOPING: "In progress",
+  REPORTED: "New",
+  ASSIGNED: "Active",
+  DEVELOPING: "Development",
+  IN_PROGRESS: "In progress",
   PROCESSING: "Testing",
-  DEPLOYING: "Deploying",
+  DEPLOYING: "Deploying", // older tasks only; no longer offered
+  DEMO: "Demo",
+  LIVE: "Live",
   FIXED: "Done",
-  CLOSED: "Cancelled",
+  CLOSED: "Closed",
+};
+/** Statuses to choose from. An older status the item still has stays in the list. */
+export const statusChoices = (kind: string | undefined, current?: string): string[] => {
+  const list: readonly string[] = kind === "TASK" ? TASK_STATUSES : BUG_STATUSES;
+  return current && !list.includes(current) ? [current, ...list] : [...list];
 };
 export const statusLabels = (kind: string | undefined) => (kind === "TASK" ? TASK_STATUS_LABEL : BUG_STATUS_LABEL);
 

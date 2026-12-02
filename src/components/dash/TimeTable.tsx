@@ -18,6 +18,7 @@ export function TimeTable({
   showProject,
   canDelete,
   plainTasks,
+  tasks,
 }: {
   entries: TimeEntry[];
   now: number;
@@ -27,6 +28,8 @@ export function TimeTable({
   canDelete?: boolean;
   /** Clients can't open tasks, so show those as plain text. */
   plainTasks?: boolean;
+  /** Tasks and bugs of this project that an entry can be moved to. */
+  tasks?: { id: string; title: string }[];
 }) {
   if (!entries.length) return <div className="card p-8 text-center text-sm text-mist">No time logged yet.</div>;
   return (
@@ -67,7 +70,7 @@ export function TimeTable({
                   )}
                   {e.note && <span className="block text-xs text-mist">{e.note}</span>}
                   {canDelete && e.endedAt && (
-                    <EditTimeForm action={updateTimeEntry.bind(null, e.id)} date={inputDay(e.startedAt)} from={inputTime(e.startedAt)} to={inputTime(e.endedAt)} note={e.note} hours={e.hoursOnly ? Math.round((ms / 3_600_000) * 100) / 100 : undefined} />
+                    <EditTimeForm action={updateTimeEntry.bind(null, e.id)} date={inputDay(e.startedAt)} from={inputTime(e.startedAt)} to={inputTime(e.endedAt)} note={e.note} tasks={tasks} bugId={e.bugId} hours={e.hoursOnly ? Math.round((ms / 3_600_000) * 100) / 100 : undefined} />
                   )}
                 </td>
                 <td className="px-4 py-3 text-right font-mono whitespace-nowrap tabular-nums">

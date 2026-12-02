@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { listUsers } from "@/lib/db";
-import { groupHours, listBugs, listEntries, listProjects, listRunning, listStaffProjects } from "@/lib/portal";
+import { groupHours, listBugs, listEntries, listProjects, listRunning, listStaffProjects, requestTime } from "@/lib/portal";
 import { requireUser } from "@/lib/auth";
 import { createTask } from "@/lib/portal-actions";
 import { OPEN_BUG_STATUSES } from "@/lib/portal-config";
 import { PageTitle } from "@/components/dash/ui";
 import { TaskForm } from "@/components/dash/PortalForms";
-import { WorkRow } from "@/components/dash/work-ui";
+import { HoursSummary, WorkRow } from "@/components/dash/work-ui";
 
 /** Admin: every task, with a form to give new ones. Staff: tasks and bugs assigned to them, each with a timer. */
 export default async function TasksPage({ searchParams }: { searchParams: Promise<{ staff?: string; show?: string }> }) {
@@ -21,6 +21,7 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
     isAdmin ? listUsers().then((u) => u.filter((x) => x.active && x.role !== "USER")) : Promise.resolve([]),
     isAdmin ? listProjects() : listStaffProjects(user.id),
   ]);
+  const now = await requestTime();
   const hours = Object.fromEntries(groupHours(entries.filter((e) => e.bugId), (e) => [e.bugId!, ""]).map((r) => [r.key, r.ms]));
   const runningOf = (userId: string | null) => (userId ? (running.find((r) => r.userId === userId) ?? null) : null);
 
@@ -43,6 +44,15 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
       />
       <div className={`grid gap-6 ${isAdmin ? "lg:grid-cols-[1fr_380px]" : ""}`}>
         <div>
+          {isAdmin && (
+            <div className="mb-6 space-y-4">
+              {projects
+                .filter((p) => open.some((b) => b.projectId === p.id))
+                .map((p) => (
+                  <HoursSummary key={p.id} project={p} entries={entries.filter((e) => e.projectId === p.id)} tasks={items.filter((b) => b.kind === "TASK" && b.projectId === p.id)} now={now} />
+                ))}
+            </div>
+          )}
           <div className="mb-4 flex gap-2 overflow-x-auto pb-1">
             <Link href={link({ show: undefined })} className={chip(show !== "all")}>Open <span className="text-xs opacity-70">{open.length}</span></Link>
             <Link href={link({ show: "all" })} className={chip(show === "all")}>All <span className="text-xs opacity-70">{scoped.length}</span></Link>
