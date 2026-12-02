@@ -248,6 +248,8 @@ export async function addTaskList(projectId: string, _: FormState, f: FormData):
       task.done = false;
       continue;
     }
+    // Done, but its time is already on the timers: nothing more to bill.
+    if (!r.date && !r.hours) continue;
     const start = isDay(r.date) ? atIST(r.date, "00:00") : new Date(NaN);
     const ms = Math.round(Number(r.hours) * 60) * 60_000;
     if (Number.isNaN(start.getTime())) return { error: `Choose the day for “${r.title}”` };

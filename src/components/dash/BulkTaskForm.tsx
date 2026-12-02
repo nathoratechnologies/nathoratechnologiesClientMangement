@@ -17,7 +17,8 @@ function parse(text: string) {
     const m = line.match(LINE);
     if (!m) return [];
     const done = /^(done|completed?|finished)$/i.test(m[3] ?? "");
-    return [{ title: m[1], done, hours: done ? m[2] : "" }];
+    // The list's hours are estimates, so they are not filled in as time worked.
+    return [{ title: m[1], done }];
   });
 }
 
@@ -29,6 +30,7 @@ export function BulkTaskForm({
   rate,
   currency,
   today,
+  logged,
 }: {
   action: (state: FormState, f: FormData) => Promise<FormState>;
   staff: { id: string; name: string }[];
@@ -36,6 +38,8 @@ export function BulkTaskForm({
   rate: number;
   currency: string;
   today: string;
+  /** Hours already logged on this project (timers included), by day. */
+  logged: Record<string, number>;
 }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [text, setText] = useState("");
@@ -52,7 +56,7 @@ export function BulkTaskForm({
     setRows((all) => all.flatMap((r) => (r.key === row.key ? [r, extra] : [r])));
   };
 
-  const days = new Map<string, number>();
+  const days = new Map<string, number>(Object.entries(logged));
   for (const r of rows) if (r.done && r.date) days.set(r.date, (days.get(r.date) ?? 0) + (Number(r.hours) || 0));
   const total = [...days.values()].reduce((s, h) => s + h, 0);
   const line = (h: number) => `${Math.round(h * 100) / 100} h${rate > 0 ? ` · ${fmtMoney(h * rate, currency)}` : ""}`;
@@ -117,8 +121,8 @@ export function BulkTaskForm({
                 </div>
                 {r.done ? (
                   <>
-                    <input aria-label="Day worked" type="date" max={today} value={r.date} onChange={(e) => set(r.key, { date: e.target.value })} required className="input" />
-                    <input aria-label="Hours that day" type="number" min="0.25" max="16" step="0.25" value={r.hours} onChange={(e) => set(r.key, { hours: e.target.value })} required className="input" placeholder="Hours that day" />
+                    <input aria-label="Day worked" type="date" max={today} value={r.date} onChange={(e) => set(r.key, { date: e.target.value })} required={!!r.hours} className="input" />
+                    <input aria-label="Hours that day" type="number" min="0.25" max="16" step="0.25" value={r.hours} onChange={(e) => set(r.key, { hours: e.target.value })} required={!!r.date} className="input" placeholder="Extra hours (optional)" />
                   </>
                 ) : (
                   <p className="text-xs text-mist sm:col-span-2">Not done yet, nothing billed</p>
@@ -127,13 +131,13 @@ export function BulkTaskForm({
             ))}
           </ul>
           <div className="rounded-2xl border border-gold-500/20 bg-gold-500/[0.05] p-4 text-sm">
-            <p className="mb-2 font-semibold">Bill by day</p>
+            <p className="mb-2 font-semibold">Bill by day, with time already logged</p>
             {[...days.entries()].sort().map(([d, h]) => (
               <p key={d} className="flex justify-between gap-3 text-mist"><span>{d}</span><span className="tabular-nums">{line(h)}</span></p>
             ))}
             <p className="mt-2 flex justify-between gap-3 border-t border-white/10 pt-2 font-semibold"><span>Total</span><span className="tabular-nums">{line(total)}</span></p>
           </div>
-          <button className="btn-gold w-full" disabled={pending}>{pending ? "Adding…" : "Add tasks and hours"}</button>
+          <button className="btn-gold w-full" disabled={pending}>{pending ? "Adding…" : "Add tasks"}</button>
         </form>
       )}
       {state?.error && <p role="alert" className="text-sm text-red-300">{state.error}</p>}

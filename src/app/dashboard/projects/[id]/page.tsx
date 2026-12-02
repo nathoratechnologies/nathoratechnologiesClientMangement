@@ -276,9 +276,9 @@ export default async function ProjectDetail({
             {isAdmin && <p className="text-xs text-mist">Tasks are only visible to your team, not to {project.clientName}. Their hours still count in billing.</p>}
             {isAdmin && (
               <details className="card p-6">
-                <summary className="font-display cursor-pointer font-semibold">Add a task list with hours per day</summary>
-                <p className="mt-2 mb-5 text-sm text-mist">Enter the day and hours actually worked. Each day&apos;s bill appears under Hours &amp; billing.</p>
-                <BulkTaskForm action={addTaskList.bind(null, id)} staff={team.map((t) => ({ id: t.id, name: t.name }))} meId={user.id} rate={project.hourlyRate} currency={project.currency} today={todayIST()} />
+                <summary className="font-display cursor-pointer font-semibold">Add a task list</summary>
+                <p className="mt-2 mb-5 text-sm text-mist">No timer is started. Leave day and hours empty when the time is already logged; fill them only for work the timers missed.</p>
+                <BulkTaskForm action={addTaskList.bind(null, id)} staff={team.map((t) => ({ id: t.id, name: t.name }))} meId={user.id} rate={project.hourlyRate} currency={project.currency} today={todayIST()} logged={Object.fromEntries(ledgerOf(project, entries, new Map()).map((d) => [d.day, d.ms / 3_600_000]))} />
               </details>
             )}
           </div>
