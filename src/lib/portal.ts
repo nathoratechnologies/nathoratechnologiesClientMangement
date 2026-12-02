@@ -351,6 +351,10 @@ export async function addManualEntry(e: Omit<TimeEntry, "id" | "manual">) {
   await entries().add({ ...e, manual: true, createdAt: new Date() });
 }
 
+export async function updateEntry(entryId: string, data: Pick<TimeEntry, "startedAt" | "endedAt" | "note">) {
+  await entries().doc(entryId).update(data);
+}
+
 export async function deleteEntry(entryId: string) {
   const e = await getEntry(entryId);
   if (!e) return;

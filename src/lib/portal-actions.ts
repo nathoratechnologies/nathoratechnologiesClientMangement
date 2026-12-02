@@ -540,6 +540,49 @@ export async function addManualTime(projectId: string, _: FormState, f: FormData
   return { ok: true, message: `Added ${Math.floor(mins / 60)}h ${mins % 60}m for ${person.name} (${clock(start)}–${clock(end)})` };
 }
 
+/** Admin corrects a finished time entry: date, From / To and note. */
+export async function updateTimeEntry(entryId: string, _: FormState, f: FormData): Promise<FormState> {
+  const me = await requireUser(["ADMIN"]);
+  const e = await portal.getEntry(entryId);
+  if (!e) return { error: "That time entry no longer exists" };
+  if (!e.endedAt) return { error: "Stop the timer before editing it" };
+
+  const date = str(f, "date");
+  const from = str(f, "from");
+  const to = str(f, "to");
+  if (!isDay(date) || !from || !to) return { error: "Enter the date and both times" };
+  const start = atIST(date, from);
+  let end = atIST(date, to);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return { error: "Enter valid times" };
+  if (end <= start) end = new Date(end.getTime() + 86_400_000); // past midnight
+  const ms = end.getTime() - start.getTime();
+  if (ms > 16 * 3_600_000) return { error: "That is more than 16 hours. Split it into separate entries." };
+  if (end.getTime() > Date.now() + 60_000) return { error: "The end time is in the future" };
+
+  // Paid days are on an invoice, so their hours must not change underneath it.
+  const status = await portal.listBillDays(e.projectId);
+  if (status.get(dayOf(e.startedAt))?.paid || status.get(date)?.paid) {
+    return { error: "That day is already marked paid. Mark it not paid before changing its time." };
+  }
+  const clash = (await portal.listEntries({ userId: e.userId })).find(
+    (x) => x.id !== e.id && x.startedAt < end && (x.endedAt ?? new Date()) > start,
+  );
+  if (clash) {
+    return { error: `Overlaps ${clock(clash.startedAt)}–${clash.endedAt ? clock(clash.endedAt) : "now"} on "${clash.bugTitle ?? clash.projectName}"` };
+  }
+
+  await portal.updateEntry(entryId, { startedAt: start, endedAt: end, note: str(f, "note").slice(0, 300) });
+  if (e.bugId && (await portal.getBug(e.bugId))) {
+    await portal.addBugNote(e.bugId, {
+      system: true,
+      body: `${e.userName}'s time changed from ${dayOf(e.startedAt)} ${clock(e.startedAt)}–${clock(e.endedAt)} to ${date} ${clock(start)}–${clock(end)} by ${me.name}`,
+    });
+  }
+  refresh();
+  const mins = Math.round(ms / 60000);
+  return { ok: true, message: `Saved: ${Math.floor(mins / 60)}h ${mins % 60}m` };
+}
+
 export async function deleteTimeEntry(entryId: string) {
   await requireUser(["ADMIN"]);
   await portal.deleteEntry(entryId);

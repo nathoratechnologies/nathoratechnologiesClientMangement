@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { Trash2 } from "lucide-react";
-import { deleteTimeEntry } from "@/lib/portal-actions";
+import { deleteTimeEntry, updateTimeEntry } from "@/lib/portal-actions";
 import { entryMs, type TimeEntry } from "@/lib/portal";
 import { amountFor, fmtDuration, fmtMoney } from "@/lib/portal-config";
 import { ConfirmButton, LiveClock } from "./Live";
+import { EditTimeForm } from "./PortalForms";
 
 const day = (d: Date) => d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 const time = (d: Date) => d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+const inputDay = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const inputTime = (d: Date) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
 export function TimeTable({
   entries,
@@ -63,6 +66,9 @@ export function TimeTable({
                     !showProject && <span className="text-mist">General work</span>
                   )}
                   {e.note && <span className="block text-xs text-mist">{e.note}</span>}
+                  {canDelete && e.endedAt && (
+                    <EditTimeForm action={updateTimeEntry.bind(null, e.id)} date={inputDay(e.startedAt)} from={inputTime(e.startedAt)} to={inputTime(e.endedAt)} note={e.note} />
+                  )}
                 </td>
                 <td className="px-4 py-3 text-right font-mono whitespace-nowrap tabular-nums">
                   {e.endedAt ? fmtDuration(ms) : <LiveClock startedAt={e.startedAt.toISOString()} className="text-emerald-200" />}
