@@ -64,7 +64,7 @@ export async function buildDayBill(project: Project, day: string): Promise<DayBi
     ...(sessions.length
       ? sessions.map((s) => {
           const what = [workLabel(s), s.note].filter(Boolean).join(" — ");
-          return `• ${clock(s.startedAt)} – ${clock(s.endedAt!)} · ${fmtDuration(entryMs(s, now))}${team ? ` (${s.userName})` : ""}${what ? `\n   ${what}` : ""}`;
+          return `• ${s.hoursOnly ? "" : `${clock(s.startedAt)} – ${clock(s.endedAt!)} · `}${fmtDuration(entryMs(s, now))}${team ? ` (${s.userName})` : ""}${what ? `\n   ${what}` : ""}`;
         })
       : ["• No finished work sessions on this day"]),
     "",

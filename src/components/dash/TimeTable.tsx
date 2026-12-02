@@ -50,7 +50,7 @@ export function TimeTable({
                 <td className="px-4 py-3 whitespace-nowrap">
                   {day(e.startedAt)}
                   <span className="block text-xs text-mist">
-                    {e.manual ? "added manually" : `${time(e.startedAt)} – ${e.endedAt ? time(e.endedAt) : "now"}`}
+                    {e.hoursOnly ? "hours added by day" : e.manual ? "added manually" : `${time(e.startedAt)} – ${e.endedAt ? time(e.endedAt) : "now"}`}
                   </span>
                 </td>
                 <td className="px-4 py-3">{e.userName}</td>
@@ -67,7 +67,7 @@ export function TimeTable({
                   )}
                   {e.note && <span className="block text-xs text-mist">{e.note}</span>}
                   {canDelete && e.endedAt && (
-                    <EditTimeForm action={updateTimeEntry.bind(null, e.id)} date={inputDay(e.startedAt)} from={inputTime(e.startedAt)} to={inputTime(e.endedAt)} note={e.note} />
+                    <EditTimeForm action={updateTimeEntry.bind(null, e.id)} date={inputDay(e.startedAt)} from={inputTime(e.startedAt)} to={inputTime(e.endedAt)} note={e.note} hours={e.hoursOnly ? Math.round((ms / 3_600_000) * 100) / 100 : undefined} />
                   )}
                 </td>
                 <td className="px-4 py-3 text-right font-mono whitespace-nowrap tabular-nums">

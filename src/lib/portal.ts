@@ -79,6 +79,8 @@ export type TimeEntry = {
   startedAt: Date;
   endedAt: Date | null;
   manual: boolean;
+  /** Only the day and the length are known; the clock times are placeholders and are never shown. */
+  hoursOnly?: boolean;
 };
 
 /* ---------- Collections ---------- */
@@ -117,6 +119,7 @@ const entryOf = (d: DocumentSnapshot): TimeEntry => {
     startedAt: toDate(x.startedAt),
     endedAt: x.endedAt ? toDate(x.endedAt) : null,
     manual: !!x.manual,
+    hoursOnly: !!x.hoursOnly,
   };
 };
 
@@ -349,6 +352,64 @@ export async function stopTimer(entryId: string) {
 
 export async function addManualEntry(e: Omit<TimeEntry, "id" | "manual">) {
   await entries().add({ ...e, manual: true, createdAt: new Date() });
+}
+
+export type BulkTask = { title: string; existingId: string | null; done: boolean; logs: { startedAt: Date; endedAt: Date }[] };
+
+/** Adds tasks and their day-wise hours together: either everything is saved or nothing is. */
+export async function addTasksWithHours(project: Project, person: { id: string; name: string }, by: { id: string; name: string }, list: BulkTask[]) {
+  const now = new Date();
+  const batch = firestore.batch();
+  for (const t of list) {
+    const ref = t.existingId ? bugs().doc(t.existingId) : bugs().doc();
+    if (t.existingId) {
+      batch.update(ref, { status: "FIXED", updatedAt: now });
+    } else {
+      batch.set(ref, {
+        kind: "TASK",
+        title: t.title,
+        description: "",
+        priority: "MEDIUM",
+        status: t.done ? "FIXED" : "ASSIGNED",
+        projectId: project.id,
+        projectName: project.name,
+        clientId: project.clientId,
+        assignedToId: person.id,
+        assignedToName: person.name,
+        reportedById: by.id,
+        reportedByName: by.name,
+        workingNow: {},
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    batch.set(bugNotes(ref.id).doc(), {
+      body: `Added with the task list by ${by.name}${t.logs.length ? ` · ${t.logs.length} day(s) of hours for ${person.name}` : ""}`,
+      system: true,
+      authorName: null,
+      authorRole: null,
+      createdAt: now,
+    });
+    for (const l of t.logs) {
+      batch.set(entries().doc(), {
+        projectId: project.id,
+        projectName: project.name,
+        clientId: project.clientId,
+        bugId: ref.id,
+        bugTitle: t.title,
+        bugKind: "TASK",
+        userId: person.id,
+        userName: person.name,
+        note: "",
+        ...l,
+        manual: true,
+        hoursOnly: true,
+        createdAt: now,
+      });
+    }
+  }
+  batch.update(projects().doc(project.id), { [`team.${person.id}`]: person.name, updatedAt: now });
+  await batch.commit();
 }
 
 export async function updateEntry(entryId: string, data: Pick<TimeEntry, "startedAt" | "endedAt" | "note">) {

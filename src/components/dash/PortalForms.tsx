@@ -205,17 +205,21 @@ export function TimerStartForm({ projectId, bugId, compact, forUserId }: { proje
 }
 
 /** Inline editor for a finished time entry (values are in India time). */
-export function EditTimeForm({ action, date, from, to, note }: { action: Action; date: string; from: string; to: string; note: string }) {
+export function EditTimeForm({ action, date, from, to, note, hours }: { action: Action; date: string; from: string; to: string; note: string; hours?: number }) {
   const { state, run, pending } = useForm(action);
   return (
     <details className="mt-1 print:hidden">
       <summary className="cursor-pointer text-xs text-gold-300 hover:underline">Edit time</summary>
       <form action={run} className="mt-2 grid max-w-xs gap-2" key={`${date}${from}${to}${note}`}>
         <input type="date" name="date" aria-label="Date" defaultValue={date} required className="input" />
-        <div className="grid grid-cols-2 gap-2">
-          <input type="time" name="from" aria-label="From" defaultValue={from} required className="input" />
-          <input type="time" name="to" aria-label="To" defaultValue={to} required className="input" />
-        </div>
+        {hours !== undefined ? (
+          <input type="number" name="hours" aria-label="Hours" defaultValue={hours} min="0.01" max="16" step="0.01" required className="input" />
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            <input type="time" name="from" aria-label="From" defaultValue={from} required className="input" />
+            <input type="time" name="to" aria-label="To" defaultValue={to} required className="input" />
+          </div>
+        )}
         <input name="note" aria-label="Note" defaultValue={note} maxLength={300} placeholder="Note" className="input" />
         <Result state={state} />
         <button className="btn-gold !min-h-10 !py-2 text-sm" disabled={pending}>{pending ? "Saving…" : "Save time"}</button>

@@ -19,6 +19,7 @@ import {
   PROJECT_STATUSES,
   PROJECT_STATUS_LABEL,
   UPDATE_KINDS,
+  fmtDuration,
   fmtMoney,
 } from "./portal-config";
 import type { FormState } from "./actions";
@@ -209,6 +210,68 @@ export async function createTask(boundProjectId: string | null, _: FormState, f:
   return { ok: true, message: `Task “${task.title}” created${assignee ? ` for ${assignee.name}` : ""}` };
 }
 
+const bulkRows = z
+  .array(z.object({ title: z.string().trim().min(3, "Every task needs a title").max(200), done: z.boolean(), date: z.string(), hours: z.string() }))
+  .min(1, "Add at least one task")
+  .max(100, "Add at most 100 rows at a time");
+
+/** Admin adds a list of tasks with the hours worked on each day; the day-wise bill follows from those hours. */
+export async function addTaskList(projectId: string, _: FormState, f: FormData): Promise<FormState> {
+  const me = await requireUser(["ADMIN"]);
+  const project = await portal.getProject(projectId);
+  if (!project) return { error: "Project not found" };
+  const person = await staffMember(str(f, "userId"));
+  if (!person) return { error: "Choose who did the work" };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(str(f, "rows"));
+  } catch {
+    return { error: "Could not read the task list" };
+  }
+  const parsed = bulkRows.safeParse(raw);
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+
+  const [existing, mine, status] = await Promise.all([portal.listBugs({ projectId }), portal.listEntries({ userId: person.id }), portal.listBillDays(projectId)]);
+  const perDay = new Map<string, number>();
+  for (const e of mine) perDay.set(dayOf(e.startedAt), (perDay.get(dayOf(e.startedAt)) ?? 0) + portal.entryMs(e));
+  const tasks = new Map<string, portal.BulkTask>();
+  const seen = new Set<string>();
+  let total = 0;
+
+  for (const r of parsed.data) {
+    const key = r.title.toLowerCase();
+    const old = existing.find((b) => b.kind === "TASK" && b.title.trim().toLowerCase() === key);
+    const task: portal.BulkTask = tasks.get(key) ?? { title: old?.title ?? r.title, existingId: old?.id ?? null, done: true, logs: [] };
+    tasks.set(key, task);
+    if (!r.done) {
+      if (old) return { error: `“${r.title}” is already on this project. Remove that row.` };
+      task.done = false;
+      continue;
+    }
+    const start = isDay(r.date) ? atIST(r.date, "00:00") : new Date(NaN);
+    const ms = Math.round(Number(r.hours) * 60) * 60_000;
+    if (Number.isNaN(start.getTime())) return { error: `Choose the day for “${r.title}”` };
+    if (!(ms >= 60_000)) return { error: `Enter the hours for “${r.title}”` };
+    const end = new Date(start.getTime() + ms);
+    if (end.getTime() > Date.now()) return { error: `“${r.title}”: ${r.date} has not had that many hours yet` };
+    if (status.get(r.date)?.paid) return { error: `${r.date} is already marked paid. Mark it not paid before adding hours.` };
+    // Sending the same list twice must not bill it twice.
+    if (seen.has(`${key}|${r.date}`) || (old && mine.some((e) => e.hoursOnly && e.bugId === old.id && dayOf(e.startedAt) === r.date))) {
+      return { error: `“${r.title}” already has hours on ${r.date}` };
+    }
+    seen.add(`${key}|${r.date}`);
+    const dayMs = (perDay.get(r.date) ?? 0) + ms;
+    if (dayMs > 16 * 3_600_000) return { error: `${person.name} would have more than 16 hours on ${r.date}` };
+    perDay.set(r.date, dayMs);
+    task.logs.push({ startedAt: start, endedAt: end });
+    total += ms;
+  }
+
+  await portal.addTasksWithHours(project, person, me, [...tasks.values()]);
+  refresh();
+  return { ok: true, message: `Added ${tasks.size} task(s) with ${fmtDuration(total)}. See Hours & billing for the bill of each day.` };
+}
+
 export async function postUpdate(projectId: string, _: FormState, f: FormData): Promise<FormState> {
   const me = await requireUser(["ADMIN", "STAFF"]);
   if (!(await canWorkOnProject(me, projectId))) return { error: "Not allowed" };
@@ -374,7 +437,7 @@ export async function startTimer(_: FormState, f: FormData): Promise<FormState> 
       return { error: `${you} timer on "${running.bugTitle ?? running.projectName}" has been running since ${clock(running.startedAt)}. Stop it first, or pick a start time after that.` };
     }
     // Never let a back-dated timer cover time that is already logged (it would be billed twice).
-    const clash = mine.filter((e) => e.endedAt && e.endedAt > startedAt!).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime())[0];
+    const clash = mine.filter((e) => !e.hoursOnly && e.endedAt && e.endedAt > startedAt!).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime())[0];
     if (clash) {
       return { error: `${person.id === me.id ? "You" : person.name} already logged ${clock(clash.startedAt)}–${clock(clash.endedAt!)} on "${clash.bugTitle ?? clash.projectName}". Pick a start time after ${clock(clash.endedAt!)}.` };
     }
@@ -512,6 +575,7 @@ export async function addManualTime(projectId: string, _: FormState, f: FormData
 
   // Refuse overlaps so the same hours are never billed twice.
   const clash = (await portal.listEntries({ userId: person.id })).find((e) => {
+    if (e.hoursOnly) return false; // no real clock times to overlap with
     const eEnd = e.endedAt ? e.endedAt.getTime() : Date.now();
     return e.startedAt.getTime() < end.getTime() && eEnd > start.getTime();
   });
@@ -548,11 +612,12 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
   if (!e.endedAt) return { error: "Stop the timer before editing it" };
 
   const date = str(f, "date");
-  const from = str(f, "from");
+  const from = e.hoursOnly ? "00:00" : str(f, "from");
   const to = str(f, "to");
-  if (!isDay(date) || !from || !to) return { error: "Enter the date and both times" };
+  const hours = Number(str(f, "hours"));
+  if (!isDay(date) || !from || (e.hoursOnly ? !(hours > 0) : !to)) return { error: e.hoursOnly ? "Enter the date and the hours" : "Enter the date and both times" };
   const start = atIST(date, from);
-  let end = atIST(date, to);
+  let end = e.hoursOnly ? new Date(start.getTime() + Math.round(hours * 60) * 60_000) : atIST(date, to);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return { error: "Enter valid times" };
   if (end <= start) end = new Date(end.getTime() + 86_400_000); // past midnight
   const ms = end.getTime() - start.getTime();
@@ -564,8 +629,11 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
   if (status.get(dayOf(e.startedAt))?.paid || status.get(date)?.paid) {
     return { error: "That day is already marked paid. Mark it not paid before changing its time." };
   }
-  const clash = (await portal.listEntries({ userId: e.userId })).find(
-    (x) => x.id !== e.id && x.startedAt < end && (x.endedAt ?? new Date()) > start,
+  const others = (await portal.listEntries({ userId: e.userId })).filter((x) => x.id !== e.id);
+  const dayMs = others.filter((x) => dayOf(x.startedAt) === date).reduce((s, x) => s + portal.entryMs(x), 0);
+  if (e.hoursOnly && dayMs + ms > 16 * 3_600_000) return { error: `${e.userName} would have more than 16 hours on that day` };
+  const clash = others.find(
+    (x) => !e.hoursOnly && !x.hoursOnly && x.startedAt < end && (x.endedAt ?? new Date()) > start,
   );
   if (clash) {
     return { error: `Overlaps ${clock(clash.startedAt)}–${clash.endedAt ? clock(clash.endedAt) : "now"} on "${clash.bugTitle ?? clash.projectName}"` };
@@ -575,7 +643,9 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
   if (e.bugId && (await portal.getBug(e.bugId))) {
     await portal.addBugNote(e.bugId, {
       system: true,
-      body: `${e.userName}'s time changed from ${dayOf(e.startedAt)} ${clock(e.startedAt)}–${clock(e.endedAt)} to ${date} ${clock(start)}–${clock(end)} by ${me.name}`,
+      body: e.hoursOnly
+        ? `${e.userName}'s hours changed from ${dayOf(e.startedAt)} (${fmtDuration(portal.entryMs(e))}) to ${date} (${fmtDuration(ms)}) by ${me.name}`
+        : `${e.userName}'s time changed from ${dayOf(e.startedAt)} ${clock(e.startedAt)}–${clock(e.endedAt)} to ${date} ${clock(start)}–${clock(end)} by ${me.name}`,
     });
   }
   refresh();

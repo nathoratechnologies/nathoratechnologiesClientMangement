@@ -7,6 +7,7 @@ import { requireUser, ownsProject } from "@/lib/auth";
 import {
   addManualTime,
   addPayment,
+  addTaskList,
   addToTeam,
   createTask,
   deleteProject,
@@ -39,6 +40,7 @@ import { TimerControl } from "@/components/dash/TimerControl";
 import { TimeTable } from "@/components/dash/TimeTable";
 import { ConfirmButton, LiveTotal, PrintButton } from "@/components/dash/Live";
 import { FileUploader } from "@/components/dash/FileUploader";
+import { BulkTaskForm } from "@/components/dash/BulkTaskForm";
 import { BillPanel } from "@/components/dash/BillPanel";
 import { buildDayBill, buildRangeBill, inRange, isDay, ledgerOf, ledgerTotals, monthStartIST, shortDay, todayIST } from "@/lib/bill";
 import { whatsAppConfigured } from "@/lib/whatsapp";
@@ -272,6 +274,13 @@ export default async function ProjectDetail({
               <div className="card p-8 text-center text-sm text-mist">No tasks on this project yet.</div>
             )}
             {isAdmin && <p className="text-xs text-mist">Tasks are only visible to your team, not to {project.clientName}. Their hours still count in billing.</p>}
+            {isAdmin && (
+              <details className="card p-6">
+                <summary className="font-display cursor-pointer font-semibold">Add a task list with hours per day</summary>
+                <p className="mt-2 mb-5 text-sm text-mist">Enter the day and hours actually worked. Each day&apos;s bill appears under Hours &amp; billing.</p>
+                <BulkTaskForm action={addTaskList.bind(null, id)} staff={team.map((t) => ({ id: t.id, name: t.name }))} meId={user.id} rate={project.hourlyRate} currency={project.currency} today={todayIST()} />
+              </details>
+            )}
           </div>
           {isAdmin && (
             <div className="card h-fit p-6">
