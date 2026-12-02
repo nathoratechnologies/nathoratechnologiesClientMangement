@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Check, ExternalLink, Trash2, Sparkles, Wrench, Rocket, StickyNote, TrendingUp, X } from "lucide-react";
 import { listUsers } from "@/lib/db";
-import { getProject, groupHours, listBillDays, listBugs, listEntries, listFiles, listPayments, listRunning, listUpdates, totalMs, requestTime } from "@/lib/portal";
+import { getProject, groupHours, lastSplit, listBillDays, listBugs, listEntries, listFiles, listPayments, listRunning, listUpdates, totalMs, requestTime } from "@/lib/portal";
 import { requireUser, ownsProject } from "@/lib/auth";
 import {
   addManualTime,
@@ -16,6 +16,8 @@ import {
   sendRangeBill,
   setDayPaid,
   setRangePaid,
+  splitHours,
+  undoSplitHours,
   updateRate,
   deleteUpdate,
   postUpdate,
@@ -34,6 +36,7 @@ import {
 import { timeAgo } from "@/components/dash/ui";
 import { BugList, Pipeline, ProjectStatusBadge, Stat, Tabs, WorkStatus, WorkingNow } from "@/components/dash/portal-ui";
 import { ManualTimeForm, PaymentForm, PickForm, PostUpdateForm, ProjectForm, RateForm, ReportBugForm, TaskForm } from "@/components/dash/PortalForms";
+import { SplitHoursForm } from "@/components/dash/SplitHoursForm";
 import { HoursSummary, WorkRow } from "@/components/dash/work-ui";
 import { DocList, PaymentList } from "@/components/dash/money-ui";
 import { TimerControl } from "@/components/dash/TimerControl";
@@ -42,7 +45,7 @@ import { ConfirmButton, LiveTotal, PrintButton } from "@/components/dash/Live";
 import { FileUploader } from "@/components/dash/FileUploader";
 import { BulkTaskForm } from "@/components/dash/BulkTaskForm";
 import { BillPanel } from "@/components/dash/BillPanel";
-import { buildDayBill, buildRangeBill, inRange, isDay, ledgerOf, ledgerTotals, monthStartIST, shortDay, todayIST } from "@/lib/bill";
+import { buildDayBill, buildRangeBill, dayOf, inRange, isDay, ledgerOf, ledgerTotals, monthStartIST, shortDay, todayIST } from "@/lib/bill";
 import { whatsAppConfigured } from "@/lib/whatsapp";
 
 const KIND_ICON: Record<string, typeof Sparkles> = { FEATURE: Sparkles, FIX: Wrench, IMPROVEMENT: TrendingUp, DEPLOYMENT: Rocket, NOTE: StickyNote };
@@ -83,6 +86,7 @@ export default async function ProjectDetail({
     isAdmin ? listRunning() : Promise.resolve([]),
   ]);
 
+  const canUndoSplit = isAdmin && tabParam === "tasks" && !!(await lastSplit(id));
   const now = await requestTime();
   const showMoney = !isStaff; // staff see hours only
   const openBugs = bugs.filter((b) => OPEN_BUG_STATUSES.includes(b.status));
@@ -275,6 +279,24 @@ export default async function ProjectDetail({
             )}
             {isAdmin && <p className="text-xs text-mist">Tasks are only visible to your team, not to {project.clientName}. Their hours still count in billing.</p>}
             {isAdmin && <HoursSummary project={project} entries={entries} tasks={tasks} now={now} />}
+            {isAdmin && tasks.length > 0 && (
+              <details className="card p-6">
+                <summary className="font-display cursor-pointer font-semibold">Split logged hours equally</summary>
+                <p className="mt-2 mb-5 text-sm text-mist">Shares the time already logged between two dates over your tasks. The hours and bill of each day stay the same. Paid days are left out.</p>
+                <SplitHoursForm
+                  action={splitHours.bind(null, id)}
+                  undo={canUndoSplit ? undoSplitHours.bind(null, id) : undefined}
+                  entries={entries
+                    .filter((e) => e.endedAt && !dayStatus.get(dayOf(e.startedAt))?.paid)
+                    .map((e) => ({ day: dayOf(e.startedAt), ms: e.endedAt!.getTime() - e.startedAt.getTime(), onTask: !!e.bugId }))}
+                  tasks={[...tasks]
+                    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+                    .map((t) => ({ id: t.id, title: t.title, picked: !["REPORTED", "ASSIGNED", "CLOSED"].includes(t.status) }))}
+                  from={entries.length ? dayOf(entries[entries.length - 1].startedAt) : todayIST()}
+                  today={todayIST()}
+                />
+              </details>
+            )}
             {isAdmin && (
               <details className="card p-6">
                 <summary className="font-display cursor-pointer font-semibold">Add a task list</summary>

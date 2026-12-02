@@ -492,7 +492,7 @@ export async function startTimer(_: FormState, f: FormData): Promise<FormState> 
       return { error: `${you} timer on "${running.bugTitle ?? running.projectName}" has been running since ${clock(running.startedAt)}. Stop it first, or pick a start time after that.` };
     }
     // Never let a back-dated timer cover time that is already logged (it would be billed twice).
-    const clash = mine.filter((e) => !e.hoursOnly && e.endedAt && e.endedAt > startedAt!).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime())[0];
+    const clash = mine.filter((e) => (!e.hoursOnly || e.placed) && e.endedAt && e.endedAt > startedAt!).sort((a, b) => b.endedAt!.getTime() - a.endedAt!.getTime())[0];
     if (clash) {
       return { error: `${person.id === me.id ? "You" : person.name} already logged ${clock(clash.startedAt)}–${clock(clash.endedAt!)} on "${clash.bugTitle ?? clash.projectName}". Pick a start time after ${clock(clash.endedAt!)}.` };
     }
@@ -630,7 +630,7 @@ export async function addManualTime(projectId: string, _: FormState, f: FormData
 
   // Refuse overlaps so the same hours are never billed twice.
   const clash = (await portal.listEntries({ userId: person.id })).find((e) => {
-    if (e.hoursOnly) return false; // no real clock times to overlap with
+    if (e.hoursOnly && !e.placed) return false; // no real clock times to overlap with
     const eEnd = e.endedAt ? e.endedAt.getTime() : Date.now();
     return e.startedAt.getTime() < end.getTime() && eEnd > start.getTime();
   });
@@ -688,7 +688,7 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
   const dayMs = others.filter((x) => dayOf(x.startedAt) === date).reduce((s, x) => s + portal.entryMs(x), 0);
   if (e.hoursOnly && dayMs + ms > 16 * 3_600_000) return { error: `${e.userName} would have more than 16 hours on that day` };
   const clash = others.find(
-    (x) => !e.hoursOnly && !x.hoursOnly && x.startedAt < end && (x.endedAt ?? new Date()) > start,
+    (x) => !e.hoursOnly && (!x.hoursOnly || x.placed) && x.startedAt < end && (x.endedAt ?? new Date()) > start,
   );
   if (clash) {
     return { error: `Overlaps ${clock(clash.startedAt)}–${clash.endedAt ? clock(clash.endedAt) : "now"} on "${clash.bugTitle ?? clash.projectName}"` };
@@ -702,7 +702,7 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
     link = { bugId: to?.id ?? null, bugTitle: to?.title ?? null, bugKind: to?.kind ?? null };
     if (to) await portal.addBugNote(to.id, { system: true, body: `${fmtDuration(ms)} by ${e.userName} on ${date} moved here by ${me.name}` });
   }
-  await portal.updateEntry(entryId, { startedAt: start, endedAt: end, note: str(f, "note").slice(0, 300), ...link });
+  await portal.updateEntry(entryId, { startedAt: start, endedAt: end, note: str(f, "note").slice(0, 300), ...link, ...(e.placed ? { placed: false } : {}) });
   if (e.bugId && (await portal.getBug(e.bugId))) {
     await portal.addBugNote(e.bugId, {
       system: true,
@@ -714,6 +714,52 @@ export async function updateTimeEntry(entryId: string, _: FormState, f: FormData
   refresh();
   const mins = Math.round(ms / 60000);
   return { ok: true, message: `Saved: ${Math.floor(mins / 60)}h ${mins % 60}m` };
+}
+
+/** Shares the unpaid time logged from one date to another equally over tasks. */
+export async function splitHours(projectId: string, _: FormState, f: FormData): Promise<FormState> {
+  const me = await requireUser(["ADMIN"]);
+  const project = await portal.getProject(projectId);
+  if (!project) return { error: "Project not found" };
+  const from = str(f, "from");
+  const to = str(f, "to");
+  if (!isDay(from) || !isDay(to) || from > to) return { error: "Choose a From date that is not after the To date" };
+  const wanted = new Set(f.getAll("taskId").map(String));
+  const [work, entries, status] = await Promise.all([portal.listBugs({ projectId }), portal.listEntries({ projectId }), portal.listBillDays(projectId)]);
+  const tasks = work.filter((b) => b.kind === "TASK" && wanted.has(b.id)).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+  if (!tasks.length) return { error: "Choose at least one task" };
+  const list = entries.filter((e) => e.endedAt && inRange(dayOf(e.startedAt), from, to) && !status.get(dayOf(e.startedAt))?.paid && (f.get("all") === "1" || !e.bugId));
+  if (!list.length) return { error: "There is no unpaid time to share in this period" };
+  // A piece after midnight would land on the next day's bill.
+  const late = list.find((e) => dayOf(e.startedAt) !== dayOf(new Date(e.endedAt!.getTime() - 1)));
+  if (late) return { error: `The entry of ${dayOf(late.startedAt)} (${clock(late.startedAt)}–${clock(late.endedAt!)}) runs past midnight. Split it into two entries first.` };
+  const total = portal.totalMs(list);
+  let error: string | null;
+  try {
+    error = await portal.splitEntries(project, list.map((e) => e.id), tasks, me.name);
+  } catch {
+    error = "The time entries changed while saving. Refresh the page and try again; nothing was changed.";
+  }
+  if (error) return { error };
+  refresh();
+  return { ok: true, message: `${fmtDuration(total)} shared over ${tasks.length} task(s), ${fmtDuration(total / tasks.length)} each` };
+}
+
+export async function undoSplitHours(projectId: string, _: FormState): Promise<FormState> {
+  await requireUser(["ADMIN"]);
+  const split = await portal.lastSplit(projectId);
+  if (!split) return { error: "There is nothing to undo" };
+  const status = await portal.listBillDays(projectId);
+  if (split.originals.some((o) => status.get(dayOf(db.toDate(o.data.startedAt)))?.paid)) return { error: "Some of those days are marked paid now, so the split can't be undone." };
+  let error: string | null;
+  try {
+    error = await portal.undoSplit(split);
+  } catch {
+    error = "The time entries changed while saving. Refresh the page and try again.";
+  }
+  if (error) return { error };
+  refresh();
+  return { ok: true, message: "Split undone" };
 }
 
 export async function deleteTimeEntry(entryId: string) {

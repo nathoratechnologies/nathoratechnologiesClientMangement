@@ -53,7 +53,7 @@ export function TimeTable({
                 <td className="px-4 py-3 whitespace-nowrap">
                   {day(e.startedAt)}
                   <span className="block text-xs text-mist">
-                    {e.hoursOnly ? "hours added by day" : e.manual ? "added manually" : `${time(e.startedAt)} – ${e.endedAt ? time(e.endedAt) : "now"}`}
+                    {e.splitId ? "equal share" : e.hoursOnly ? "hours added by day" : e.manual ? "added manually" : `${time(e.startedAt)} – ${e.endedAt ? time(e.endedAt) : "now"}`}
                   </span>
                 </td>
                 <td className="px-4 py-3">{e.userName}</td>

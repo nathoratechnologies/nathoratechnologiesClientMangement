@@ -81,6 +81,10 @@ export type TimeEntry = {
   manual: boolean;
   /** Only the day and the length are known; the clock times are placeholders and are never shown. */
   hoursOnly?: boolean;
+  /** Set on the pieces made by an equal split. */
+  splitId?: string | null;
+  /** A piece that still sits inside the real clock times of the entry it came from. */
+  placed?: boolean;
 };
 
 /* ---------- Collections ---------- */
@@ -90,6 +94,7 @@ const updates = (projectId: string) => projects().doc(projectId).collection("upd
 const bugs = () => firestore.collection("bugs");
 const bugNotes = (bugId: string) => bugs().doc(bugId).collection("notes");
 const entries = () => firestore.collection("timeEntries");
+const splits = () => firestore.collection("timeSplits");
 
 const byNewest = <T extends { createdAt: Date }>(a: T, b: T) => b.createdAt.getTime() - a.createdAt.getTime();
 
@@ -120,6 +125,8 @@ const entryOf = (d: DocumentSnapshot): TimeEntry => {
     endedAt: x.endedAt ? toDate(x.endedAt) : null,
     manual: !!x.manual,
     hoursOnly: !!x.hoursOnly,
+    splitId: x.splitId ?? null,
+    placed: !!x.placed,
   };
 };
 
@@ -170,15 +177,16 @@ export async function listStaffProjects(userId: string) {
 
 /** Removes the project with its updates, bugs (and their notes), documents, payments and time entries. */
 export async function deleteProject(id: string) {
-  const [b, t, f, pay, days] = await Promise.all([
+  const [b, t, f, pay, days, sp] = await Promise.all([
     bugs().where("projectId", "==", id).get(),
     entries().where("projectId", "==", id).get(),
     firestore.collection("files").where("projectId", "==", id).get(),
     firestore.collection("payments").where("projectId", "==", id).get(),
     firestore.collection("billDays").where("projectId", "==", id).get(),
+    splits().where("projectId", "==", id).get(),
   ]);
   await Promise.all([...b.docs, ...f.docs, ...pay.docs].map((d) => firestore.recursiveDelete(d.ref)));
-  const flat = [...t.docs, ...days.docs];
+  const flat = [...t.docs, ...days.docs, ...sp.docs];
   for (let i = 0; i < flat.length; i += 400) {
     const batch = firestore.batch();
     flat.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
@@ -412,8 +420,88 @@ export async function addTasksWithHours(project: Project, person: { id: string; 
   await batch.commit();
 }
 
-export async function updateEntry(entryId: string, data: Pick<TimeEntry, "startedAt" | "endedAt" | "note"> & Partial<Pick<TimeEntry, "bugId" | "bugTitle" | "bugKind">>) {
+export async function updateEntry(entryId: string, data: Pick<TimeEntry, "startedAt" | "endedAt" | "note"> & Partial<Pick<TimeEntry, "bugId" | "bugTitle" | "bugKind" | "placed">>) {
   await entries().doc(entryId).update(data);
+}
+
+/* ---------- Equal split of logged time over tasks ---------- */
+
+const MAX_SPLIT_WRITES = 450; // a Firestore batch is limited
+
+/**
+ * Re-labels the given entries so every task gets the same share, in order. The time is cut, never moved:
+ * each piece stays on its own day and person, so day totals and amounts are unchanged.
+ * The originals are kept so the split can be undone. Returns an error text, or null.
+ */
+export async function splitEntries(project: Project, ids: string[], tasks: Bug[], byName: string) {
+  const docs = ids.length ? await firestore.getAll(...ids.map((i) => entries().doc(i))) : [];
+  const list = docs
+    .filter((d) => d.exists)
+    .map((d) => ({ d, e: entryOf(d) }))
+    .filter((x) => x.e.endedAt && x.e.projectId === project.id)
+    .sort((a, b) => a.e.startedAt.getTime() - b.e.startedAt.getTime());
+  const total = list.reduce((s, x) => s + entryMs(x.e), 0);
+  if (!tasks.length || total < 60_000 * tasks.length) return "There is not enough time to share over these tasks";
+  if (list.length * 2 + tasks.length * 2 > MAX_SPLIT_WRITES) return "Too many time entries at once. Choose a shorter period.";
+
+  const now = new Date();
+  const split = splits().doc();
+  const batch = firestore.batch();
+  let pos = 0; // how far along the total we are
+  for (const { d, e } of list) {
+    let at = e.startedAt.getTime();
+    const end = e.endedAt!.getTime();
+    while (at < end) {
+      const i = Math.min(tasks.length - 1, Math.floor((pos * tasks.length) / total));
+      const taskEnd = i === tasks.length - 1 ? Infinity : Math.ceil(((i + 1) * total) / tasks.length);
+      const len = Math.min(end - at, taskEnd - pos);
+      const t = tasks[i];
+      batch.set(entries().doc(), {
+        ...d.data(),
+        bugId: t.id,
+        bugTitle: t.title,
+        bugKind: t.kind,
+        startedAt: new Date(at),
+        endedAt: new Date(at + len),
+        manual: true,
+        hoursOnly: true,
+        placed: !e.hoursOnly || !!e.placed,
+        splitId: split.id,
+      });
+      at += len;
+      pos += len;
+    }
+    // Fails the whole batch if the entry was changed in the meantime.
+    batch.delete(d.ref, { lastUpdateTime: d.updateTime! });
+  }
+  for (const t of tasks) {
+    batch.set(bugNotes(t.id).doc(), { body: `Equal share of logged time (${tasks.length} tasks) set by ${byName}`, system: true, authorName: null, authorRole: null, createdAt: now });
+  }
+  batch.set(split, { projectId: project.id, byName, createdAt: now, originals: list.map(({ d }) => ({ id: d.id, data: d.data() })) });
+  await batch.commit();
+  return null;
+}
+
+/** The newest split on a project, or null. */
+export async function lastSplit(projectId: string) {
+  const q = await splits().where("projectId", "==", projectId).get();
+  const d = q.docs.sort((a, b) => toDate(b.data().createdAt).getTime() - toDate(a.data().createdAt).getTime())[0];
+  if (!d) return null;
+  return { id: d.id, originals: d.data().originals as { id: string; data: FirebaseFirestore.DocumentData }[] };
+}
+
+/** Puts the original entries back and removes the pieces, unless the pieces were changed since. */
+export async function undoSplit(split: NonNullable<Awaited<ReturnType<typeof lastSplit>>>) {
+  const pieces = (await entries().where("splitId", "==", split.id).get()).docs;
+  const now = pieces.reduce((s, d) => s + entryMs(entryOf(d)), 0);
+  const before = split.originals.reduce((s, o) => s + toDate(o.data.endedAt).getTime() - toDate(o.data.startedAt).getTime(), 0);
+  if (now !== before) return "Some of the shared time was edited or deleted after the split, so it can't be undone automatically.";
+  const batch = firestore.batch();
+  pieces.forEach((d) => batch.delete(d.ref, { lastUpdateTime: d.updateTime }));
+  split.originals.forEach((o) => batch.set(entries().doc(o.id), o.data));
+  batch.delete(splits().doc(split.id));
+  await batch.commit();
+  return null;
 }
 
 export async function deleteEntry(entryId: string) {
